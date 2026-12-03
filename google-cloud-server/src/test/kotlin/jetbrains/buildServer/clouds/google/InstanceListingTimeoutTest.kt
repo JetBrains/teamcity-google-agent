@@ -20,6 +20,7 @@ import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.*
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -59,6 +60,7 @@ class InstanceListingTimeoutTest {
     fun tearDown() {
         released.countDown()
         server.stop(0)
+        (server.executor as ExecutorService).shutdown()
     }
 
     @Test(timeOut = 30_000)
@@ -100,15 +102,17 @@ class InstanceListingTimeoutTest {
             assertEquals(client.images.size, 3)
             client.images.forEach { assertNotNull(it.errorInfo) }
 
-            // The update task clears the image errors before listing again,
-            // but nothing may start while the running instances are unknown.
+            // While the update task keeps failing to list, the profile shows why,
+            // and nothing may start while the running instances are unknown.
             val image = client.findImageById("a")!!
-            waitUntil("the update task") { image.errorInfo == null }
+            waitUntil("the update task to report the failure") { client.errorInfo != null }
             assertFalse(client.canStartNewInstance(image))
 
             mode = Mode.OK
-            waitUntil("the instance") { image.findInstanceById("a-1") != null && image.errorInfo == null }
-            assertTrue(client.canStartNewInstance(image), "one of two instances runs")
+            waitUntil("the profile to recover, with one of two instances running") {
+                image.findInstanceById("a-1") != null && client.errorInfo == null && image.errorInfo == null &&
+                        client.canStartNewInstance(image)
+            }
         } finally {
             client.dispose()
             idxDir.deleteRecursively()

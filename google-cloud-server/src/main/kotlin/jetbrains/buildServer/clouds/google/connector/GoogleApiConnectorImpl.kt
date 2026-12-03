@@ -564,7 +564,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private fun listInstances(): List<Instance> {
         val instances = try {
             val client = instanceClient
-            runBlocking {
+            val listed = runBlocking {
                 withTimeoutOrNull(myFetchInstancesTimeoutMs) {
                     val result = mutableListOf<Instance>()
                     var page = client.aggregatedListInstancesPagedCallable()
@@ -581,21 +581,21 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                     result
                 }
             }
+            if (listed == null) {
+                // gax can't stop the HTTP read behind the timed-out call, which keeps one of the client's
+                // four threads busy until the response ends. Leave it to finish there and use a new client,
+                // so that later calls don't queue behind it.
+                client.shutdown()
+                synchronized(this) {
+                    if (myInstanceClient === client) myInstanceClient = null
+                }
+            }
+            listed
         } catch (e: Exception) {
             if (e is InterruptedException) Thread.currentThread().interrupt()
             throw CheckedCloudException("Failed to list instances in Google Cloud: ${e.message}", e)
         }
-        if (instances == null) {
-            // gax can't stop the HTTP read behind the timed-out call, which keeps one of the client's
-            // four threads busy until the response ends. Leave it to finish there and use a new client,
-            // so that later calls don't queue behind it.
-            synchronized(this) {
-                myInstanceClient?.shutdown()
-                myInstanceClient = null
-            }
-            throw CheckedCloudException("Listing instances in Google Cloud took more than ${myFetchInstancesTimeoutMs / 1000} seconds")
-        }
-        return instances
+        return instances ?: throw CheckedCloudException("Listing instances in Google Cloud took more than ${myFetchInstancesTimeoutMs / 1000} seconds")
     }
 
     private fun generalDescriptionFromError(err: Errors?): String {

@@ -145,6 +145,8 @@ public class UpdateInstancesTask<G extends AbstractCloudInstance<T>,
       }
       myClient.updateErrors();
     } catch (Exception ex) {
+      // Shown on the profile until a run succeeds, so that an outage doesn't go unnoticed (TW-83415)
+      myClient.updateErrors(TypedCloudErrorInfo.fromException(ex));
       if (myRethrowException) {
         // for tests
         throw new RuntimeException(ex);
