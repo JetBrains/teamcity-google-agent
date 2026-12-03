@@ -54,7 +54,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         myProjectId = ServiceOptions.getDefaultProjectId()
     }
 
-    /** For tests: talks to [endpoint] instead of Google. */
+    /** For tests: lists instances from [endpoint] instead of Google. */
     internal constructor(credentials: GoogleCredentials, projectId: String, endpoint: String, fetchInstancesTimeoutMs: Long) {
         myCredentials = credentials
         myProjectId = projectId
@@ -581,10 +581,20 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 }
             }
         } catch (e: Exception) {
+            if (e is InterruptedException) Thread.currentThread().interrupt()
             throw CheckedCloudException("Failed to list instances in Google Cloud: ${e.message}", e)
         }
+        if (instances == null) {
+            // gax can't stop the HTTP read behind the timed-out call, which keeps one of the client's
+            // four threads busy until the response ends. Leave it to finish there and use a new client,
+            // so that later calls don't queue behind it.
+            synchronized(this) {
+                myInstanceClient?.shutdown()
+                myInstanceClient = null
+            }
+            throw CheckedCloudException("Listing instances in Google Cloud took more than ${myFetchInstancesTimeoutMs / 1000} seconds")
+        }
         return instances
-                ?: throw CheckedCloudException("Listing instances in Google Cloud took more than ${myFetchInstancesTimeoutMs / 1000} seconds")
     }
 
     private fun generalDescriptionFromError(err: Errors?): String {
@@ -619,12 +629,18 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 .build())
     }
 
-    private val instanceClient: InstanceClient by lazy {
-        InstanceClient.create(InstanceSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { InstanceSettings.getDefaultServiceScopes() })
-                .apply { myEndpoint?.let { endpoint = it } }
-                .build())
-    }
+    // Replaced after a listing timeout, see listInstances.
+    @Volatile
+    private var myInstanceClient: InstanceClient? = null
+
+    private val instanceClient: InstanceClient
+        get() = myInstanceClient ?: synchronized(this) {
+            myInstanceClient ?: InstanceClient.create(InstanceSettings.newBuilder()
+                    .setCredentialsProvider(getCredentialsProvider { InstanceSettings.getDefaultServiceScopes() })
+                    .apply { myEndpoint?.let { endpoint = it } }
+                    .build())
+                    .also { myInstanceClient = it }
+        }
 
     private val imageClient: ImageClient by lazy {
         ImageClient.create(ImageSettings.newBuilder()

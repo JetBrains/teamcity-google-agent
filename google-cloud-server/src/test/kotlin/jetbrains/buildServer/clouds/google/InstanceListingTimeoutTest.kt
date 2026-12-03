@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
  */
 class InstanceListingTimeoutTest {
 
-    private enum class Mode { SILENT, ENDLESS, SLOW_PAGES, OK }
+    private enum class Mode { SILENT, ENDLESS, SLOW_PAGES, FORBIDDEN, OK }
 
     @Volatile
     private var mode = Mode.OK
@@ -39,6 +39,7 @@ class InstanceListingTimeoutTest {
 
     @BeforeMethod
     fun setUp() {
+        mode = Mode.OK
         released = CountDownLatch(1)
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.executor = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
@@ -50,6 +51,8 @@ class InstanceListingTimeoutTest {
                 PROJECT, "http://127.0.0.1:${server.address.port}/", TIMEOUT_MS)
         connector.setServerId(SERVER_ID)
         connector.setProfileId(PROFILE_ID)
+        // Creates the SDK client, so that its startup cost doesn't count against the deadlines below.
+        connector.fetchInstances<AbstractInstance>(mutableListOf<GoogleCloudImage>())
     }
 
     @AfterMethod
@@ -68,6 +71,19 @@ class InstanceListingTimeoutTest {
     fun oneDeadlineCoversAllPages() = assertGivesUpAtDeadline(Mode.SLOW_PAGES)
 
     @Test(timeOut = 30_000)
+    fun reportsHttpErrorsWithoutWaiting() {
+        assertTrue(expectFailure(Mode.FORBIDDEN) < TIMEOUT_MS)
+    }
+
+    @Test(timeOut = 30_000)
+    fun recoversAfterResponsesThatNeverEnd() {
+        // More timed-out calls than the SDK client has threads, all still reading their responses.
+        repeat(5) { expectFailure(Mode.ENDLESS) }
+        mode = Mode.OK
+        connector.fetchInstances<AbstractInstance>(mutableListOf<GoogleCloudImage>())
+    }
+
+    @Test(timeOut = 30_000)
     fun profileRecoversOnceGoogleResponds() {
         // The update task first validates each image through other Google APIs, which this stub doesn't serve.
         val listingOnly = object : GoogleApiConnector by connector {
@@ -84,13 +100,15 @@ class InstanceListingTimeoutTest {
             assertEquals(client.images.size, 3)
             client.images.forEach { assertNotNull(it.errorInfo) }
 
-            mode = Mode.OK
+            // The update task clears the image errors before listing again,
+            // but nothing may start while the running instances are unknown.
             val image = client.findImageById("a")!!
-            val deadline = System.currentTimeMillis() + 10_000
-            while (image.findInstanceById("a-1") == null || image.errorInfo != null) {
-                assertTrue(System.currentTimeMillis() < deadline, "the profile did not pick up the instance")
-                Thread.sleep(50)
-            }
+            waitUntil("the update task") { image.errorInfo == null }
+            assertFalse(client.canStartNewInstance(image))
+
+            mode = Mode.OK
+            waitUntil("the instance") { image.findInstanceById("a-1") != null && image.errorInfo == null }
+            assertTrue(client.canStartNewInstance(image), "one of two instances runs")
         } finally {
             client.dispose()
             idxDir.deleteRecursively()
@@ -98,15 +116,27 @@ class InstanceListingTimeoutTest {
     }
 
     private fun assertGivesUpAtDeadline(mode: Mode) {
+        val elapsedMs = expectFailure(mode)
+        assertTrue(elapsedMs >= TIMEOUT_MS && elapsedMs < TIMEOUT_MS + 2000, "gave up after ${elapsedMs}ms")
+    }
+
+    private fun expectFailure(mode: Mode): Long {
         this.mode = mode
-        val elapsedMs = measureMs {
+        return measureMs {
             try {
                 connector.fetchInstances<AbstractInstance>(mutableListOf<GoogleCloudImage>())
                 fail("expected a CheckedCloudException")
             } catch (expected: CheckedCloudException) {
             }
         }
-        assertTrue(elapsedMs >= TIMEOUT_MS && elapsedMs < TIMEOUT_MS + 2000, "gave up after ${elapsedMs}ms")
+    }
+
+    private fun waitUntil(what: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (!condition()) {
+            assertTrue(System.currentTimeMillis() < deadline, "timed out waiting for $what")
+            Thread.sleep(20)
+        }
     }
 
     private fun respond(exchange: HttpExchange) {
@@ -126,6 +156,7 @@ class InstanceListingTimeoutTest {
                     val lastPage = exchange.requestURI.query.orEmpty().contains("pageToken=")
                     send(exchange, if (lastPage) """{"items": {}}""" else """{"nextPageToken": "next"}""")
                 }
+                Mode.FORBIDDEN -> send(exchange, """{"error": {"code": 403, "message": "Required 'compute.instances.list' permission"}}""", 403)
                 Mode.OK -> send(exchange, INSTANCES)
             }
         } catch (ignored: IOException) {
@@ -135,10 +166,10 @@ class InstanceListingTimeoutTest {
         }
     }
 
-    private fun send(exchange: HttpExchange, json: String) {
+    private fun send(exchange: HttpExchange, json: String, status: Int = 200) {
         val bytes = json.toByteArray()
         exchange.responseHeaders.add("Content-Type", "application/json")
-        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.write(bytes)
     }
 
@@ -152,7 +183,7 @@ class InstanceListingTimeoutTest {
             sourceId = id, imageType = GoogleCloudImageType.Image, sourceProject = null, sourceImage = "image",
             sourceImageFamily = null, instanceTemplate = null, zone = ZONE, network = "default", subnet = null,
             subnetInput = null, machineType = "n1-standard-1", machineCores = null, machineMemory = null,
-            maxInstances = 1, agentPoolId = null, profileId = PROFILE_ID, diskType = null, diskSizeGb = null,
+            maxInstances = 2, agentPoolId = null, profileId = PROFILE_ID, diskType = null, diskSizeGb = null,
             metadata = null, serviceAccount = null, scopes = null)
 
     private object Parameters : CloudClientParameters() {
