@@ -563,10 +563,11 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
      */
     private fun listInstances(): List<Instance> {
         val instances = try {
+            val client = instanceClient
             runBlocking {
                 withTimeoutOrNull(myFetchInstancesTimeoutMs) {
                     val result = mutableListOf<Instance>()
-                    var page = instanceClient.aggregatedListInstancesPagedCallable()
+                    var page = client.aggregatedListInstancesPagedCallable()
                             .futureCall(AggregatedListInstancesHttpRequest.newBuilder()
                                     .setProject(ProjectName.format(myProjectId))
                                     .build())
