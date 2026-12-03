@@ -21,7 +21,9 @@ import jetbrains.buildServer.clouds.google.*
 import jetbrains.buildServer.clouds.google.utils.AlphaNumericStringComparator
 import jetbrains.buildServer.util.StringUtil
 import kotlinx.coroutines.*
-import java.time.Duration
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 class GoogleApiConnectorImpl : GoogleApiConnector {
 
@@ -109,8 +111,8 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
         @Suppress("IMPLICIT_CAST_TO_ANY")
         val instanceBootImage = when(details.imageType) {
-            GoogleCloudImageType.Image -> "projects/$instanceBootImageProject/global/images/${details.sourceImage}"
-            GoogleCloudImageType.ImageFamily -> "projects/$instanceBootImageProject/global/imageFamilies/${details.sourceImageFamily}"
+            GoogleCloudImageType.Image -> ProjectGlobalImageName.format(details.sourceImage, instanceBootImageProject)
+            GoogleCloudImageType.ImageFamily -> ProjectGlobalImageFamilyName.format(details.sourceImageFamily, instanceBootImageProject)
             else -> LOG.warn("Invalid imageType: ${details.imageType}")
         }
 
@@ -118,7 +120,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
         val networkId = details.network ?: "default"
         val network = findNetwork(networkId)
-        val networkName = network?.selfLink ?: "projects/$myProjectId/global/networks/$networkId"
+        val networkName = network?.selfLink ?: ProjectGlobalNetworkName.format(networkId, myProjectId)
 
         val networkInterface = NetworkInterface.newBuilder()
             .setName(networkName)
@@ -128,7 +130,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 } else if (!details.subnet.isNullOrBlank()) {
                     val region = zone.substring(0, zone.length - 2)
                     subnetwork = network?.subnetworksList?.find{ it.endsWith(details.subnet)} ?:
-                            "projects/$myProjectId/regions/$region/subnetworks/${details.subnet}"
+                            ProjectRegionSubnetworkName.format(myProjectId, region, details.subnet)
                 }
 
                 if (details.externalIP) {
@@ -143,18 +145,18 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
             .build()
 
         val instanceInfo = getInstanceBuilder(instance)
-                .setMachineType("projects/$myProjectId/zones/$zone/machineTypes/$machineType")
+                .setMachineType(ProjectZoneMachineTypeName.format(machineType, myProjectId, zone))
                 .addDisks(AttachedDisk.newBuilder()
                         .setInitializeParams(AttachedDiskInitializeParams.newBuilder()
                                 .setSourceImage(instanceBootImage as String?)
                                 .apply {
                                     if (!details.diskType.isNullOrBlank()) {
-                                        diskType = "projects/$myProjectId/zones/$zone/diskTypes/${details.diskType}"
+                                        diskType = ProjectZoneDiskTypeName.format(details.diskType, myProjectId, zone)
                                     }
                                 }
                                 .apply {
                                     if (!details.diskSizeGb.isNullOrBlank()) {
-                                        diskSizeGb = details.diskSizeGb.toLong()
+                                        diskSizeGb = details.diskSizeGb
                                     }
                                 }
                                 .build())
@@ -176,9 +178,8 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 }
                 .build()
 
-        instanceClient.insertCallable().futureCall(InsertInstanceRequest.newBuilder()
-                .setProject(myProjectId)
-                .setZone(zone)
+        instanceClient.insertInstanceCallable().futureCall(InsertInstanceHttpRequest.newBuilder()
+                .setZone(ProjectZoneName.format(myProjectId, zone))
                 .setInstanceResource(instanceInfo)
                 .build())
                 .await()
@@ -209,10 +210,9 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 .build()
 
         LOG.info("Creating instance from Instance Template: ${instanceTemplateBuilder.getName()}")
-        instanceClient.insertCallable().futureCall(InsertInstanceRequest.newBuilder()
-                .setSourceInstanceTemplate("projects/$myProjectId/global/instanceTemplates/${details.instanceTemplate}")
-                .setProject(myProjectId)
-                .setZone(zone)
+        instanceClient.insertInstanceCallable().futureCall(InsertInstanceHttpRequest.newBuilder()
+                .setSourceInstanceTemplate(ProjectGlobalInstanceTemplateName.format(details.instanceTemplate, myProjectId))
+                .setZone(ProjectZoneName.format(myProjectId, zone))
                 .setInstanceResource(instanceInfo)
                 .build())
                 .await()
@@ -224,7 +224,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
             .split("/")
             .slice(1..5 step 2)
 
-        return "projects/$projectID/regions/$region/subnetworks/$subnet"
+        return ProjectRegionSubnetworkName.format(projectID, region, subnet)
     }
 
     private fun getInstanceBuilder(instance: GoogleCloudInstance, fromTemplate: Boolean): Instance.Builder {
@@ -249,9 +249,13 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private fun getInstanceTemplate(instance: GoogleCloudInstance): InstanceTemplate {
         LOG.info("getInstanceTemplate template name: ${instance.image.imageDetails.instanceTemplate}")
         LOG.info("getInstanceTemplate GCP project ID: $myProjectId")
+        val instanceTemplateName = ProjectGlobalInstanceTemplateName.format(
+                instance.image.imageDetails.instanceTemplate,
+                myProjectId
+        )
 
-        LOG.info("GCP get Instance Template: projects/$myProjectId/global/instanceTemplates/${instance.image.imageDetails.instanceTemplate}")
-        return instanceTemplateClient.get(myProjectId, instance.image.imageDetails.instanceTemplate)
+        LOG.info("GCP get Instance Template: $instanceTemplateName")
+        return instanceTemplateClient.getInstanceTemplate(instanceTemplateName.toString())
     }
 
     private fun getMetadata(metadata: Map<String, String?>): Metadata? {
@@ -265,47 +269,43 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     override suspend fun startVm(instance: GoogleCloudInstance) = coroutineScope {
-        instanceClient.startCallable()
-                .futureCall(StartInstanceRequest.newBuilder()
-                        .setProject(myProjectId)
-                        .setZone(instance.zone)
-                        .setInstance(instance.id)
+        instanceClient.startInstanceCallable()
+                .futureCall(StartInstanceHttpRequest.newBuilder()
+                        .setInstance(getInstance(instance))
                         .build())
                 .await()
         Unit
     }
 
     override suspend fun restartVm(instance: GoogleCloudInstance) = coroutineScope {
-        instanceClient.resetCallable()
-                .futureCall(ResetInstanceRequest.newBuilder()
-                        .setProject(myProjectId)
-                        .setZone(instance.zone)
-                        .setInstance(instance.id)
+        instanceClient.resetInstanceCallable()
+                .futureCall(ResetInstanceHttpRequest.newBuilder()
+                        .setInstance(getInstance(instance))
                         .build())
                 .await()
         Unit
     }
 
     override suspend fun stopVm(instance: GoogleCloudInstance) = coroutineScope {
-        instanceClient.stopCallable()
-                .futureCall(StopInstanceRequest.newBuilder()
-                        .setProject(myProjectId)
-                        .setZone(instance.zone)
-                        .setInstance(instance.id)
+        instanceClient.stopInstanceCallable()
+                .futureCall(StopInstanceHttpRequest.newBuilder()
+                        .setInstance(getInstance(instance))
                         .build())
                 .await()
         Unit
     }
 
     override suspend fun deleteVm(instance: GoogleCloudInstance) = coroutineScope {
-        instanceClient.deleteCallable()
-                .futureCall(DeleteInstanceRequest.newBuilder()
-                        .setProject(myProjectId)
-                        .setZone(instance.zone)
-                        .setInstance(instance.id)
+        instanceClient.deleteInstanceCallable()
+                .futureCall(DeleteInstanceHttpRequest.newBuilder()
+                        .setInstance(getInstance(instance))
                         .build())
                 .await()
         Unit
+    }
+
+    private fun getInstance(instance: GoogleCloudInstance): String {
+        return ProjectZoneInstanceName.format(instance.id, myProjectId, instance.zone)
     }
 
     override fun checkImage(image: GoogleCloudImage) = runBlocking {
@@ -322,7 +322,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
         val res = getOperation(instance.startOperationId!!, myProjectId!!, instance.zone) ?: return@runBlocking emptyArray()
 
-        if (res.httpErrorMessage != null || res.httpErrorStatusCode > 0) {
+        if (res.httpErrorMessage != null || res.httpErrorStatusCode != null) {
             res.error?.errorsList?.map { e ->
                 TypedCloudErrorInfo(
                     res.operationType,
@@ -338,9 +338,9 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
     override suspend fun getImages(project: String?) = coroutineScope {
         val projectName = if (project.isNullOrBlank()) myProjectId else project
-        val images = imageClient.listPagedCallable()
-                .futureCall(ListImagesRequest.newBuilder()
-                        .setProject(projectName)
+        val images = imageClient.listImagesPagedCallable()
+                .futureCall(ListImagesHttpRequest.newBuilder()
+                        .setProject(ProjectName.format(projectName))
                         .build())
                 .await()
 
@@ -352,9 +352,9 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
     override suspend fun getImageFamilies(project: String?) = coroutineScope {
         val projectName = if (project.isNullOrBlank()) myProjectId else project
-        val images = imageClient.listPagedCallable()
-                .futureCall(ListImagesRequest.newBuilder()
-                        .setProject(projectName)
+        val images = imageClient.listImagesPagedCallable()
+                .futureCall(ListImagesHttpRequest.newBuilder()
+                        .setProject(ProjectName.format(projectName))
                         .build())
                 .await()
 
@@ -366,9 +366,9 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     override suspend fun getTemplates() = coroutineScope {
-        val templates = instanceTemplateClient.listPagedCallable()
-                .futureCall(ListInstanceTemplatesRequest.newBuilder()
-                        .setProject(myProjectId)
+        val templates = instanceTemplateClient.listInstanceTemplatesPagedCallable()
+                .futureCall(ListInstanceTemplatesHttpRequest.newBuilder()
+                        .setProject(ProjectName.format(myProjectId))
                         .build())
                 .await()
 
@@ -379,15 +379,15 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     override suspend fun getZones() = coroutineScope {
-        val zones = zoneClient.listPagedCallable()
-                .futureCall(ListZonesRequest.newBuilder()
-                        .setProject(myProjectId)
+        val zones = zoneClient.listZonesPagedCallable()
+                .futureCall(ListZonesHttpRequest.newBuilder()
+                        .setProject(ProjectName.format(myProjectId))
                         .build())
                 .await()
 
         zones.iterateAll()
                 .map { zone ->
-                    val region = zone.region.substringAfterLast('/')
+                    val region = ProjectRegionName.parse(zone.region).region
                     zone.name to listOf(formattedName(zone.name, zone.description), region)
                 }
                 .sortedWith(compareBy(comparator) { it.second.first() })
@@ -395,10 +395,9 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     override suspend fun getMachineTypes(zone: String) = coroutineScope {
-        val machineTypes = machineTypeClient.listPagedCallable()
-                .futureCall(ListMachineTypesRequest.newBuilder()
-                        .setProject(myProjectId)
-                        .setZone(zone)
+        val machineTypes = machineTypeClient.listMachineTypesPagedCallable()
+                .futureCall(ListMachineTypesHttpRequest.newBuilder()
+                        .setZone(ProjectZoneName.format(myProjectId, zone))
                         .build())
                 .await()
 
@@ -418,9 +417,9 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     private suspend fun getVpcHostProjects(): Project? {
-        return projectClient.getXpnHostCallable().futureCall(
-            GetXpnHostProjectRequest.newBuilder()
-                .setProject(myProjectId)
+        return projectClient.xpnHostProjectCallable.futureCall(
+            GetXpnHostProjectHttpRequest.newBuilder()
+                .setProject(ProjectName.format(myProjectId))
                 .build()
         ).await()
     }
@@ -434,10 +433,10 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
     private suspend fun getNetworksForProject(project: String): List<Network> {
         try {
-            val networks = networkClient.listPagedCallable()
+            val networks = networkClient.listNetworksPagedCallable()
                 .futureCall(
-                    ListNetworksRequest.newBuilder()
-                        .setProject(project)
+                    ListNetworksHttpRequest.newBuilder()
+                        .setProject(ProjectName.format(project))
                         .build()
                 )
                 .await()
@@ -457,7 +456,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     override suspend fun getSubnets(region: String) = coroutineScope {
         withVpcProjects { getSubnetsForProject(it, region) }
             .map { subNetwork ->
-                val network = subNetwork.network.substringAfterLast('/')
+                val network = ProjectGlobalNetworkName.parse(subNetwork.network).network
                 subNetwork.name to listOf(formattedName(subNetwork.name, subNetwork.description), network)
             }
             .sortedWith(compareBy(comparator) { it.second.first() })
@@ -466,11 +465,10 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
     private suspend fun getSubnetsForProject(project: String?, region: String): List<Subnetwork> {
         try {
-            val subNetworks = subNetworkClient.listPagedCallable()
+            val subNetworks = subNetworkClient.listSubnetworksPagedCallable()
                 .futureCall(
-                    ListSubnetworksRequest.newBuilder()
-                        .setProject(project)
-                        .setRegion(region)
+                    ListSubnetworksHttpRequest.newBuilder()
+                        .setRegion(ProjectRegionName.format(project, region))
                         .build()
                 ).await()
 
@@ -485,10 +483,9 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     override suspend fun getDiskTypes(zone: String) = coroutineScope {
-        val diskTypes = diskTypeClient.listPagedCallable()
-                .futureCall(ListDiskTypesRequest.newBuilder()
-                        .setProject(myProjectId)
-                        .setZone(zone)
+        val diskTypes = diskTypeClient.listDiskTypesPagedCallable()
+                .futureCall(ListDiskTypesHttpRequest.newBuilder()
+                        .setZone(ProjectZoneName.format(myProjectId, zone))
                         .build())
                 .await()
 
@@ -506,25 +503,44 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     override fun <R : AbstractInstance?> fetchInstances(images: MutableCollection<GoogleCloudImage>)
             : MutableMap<GoogleCloudImage, MutableMap<String, R>> {
         val map = mutableMapOf<String, MutableList<Instance>>()
-        instanceClient.aggregatedList(AggregatedListInstancesRequest.newBuilder()
-                        .setProject(myProjectId)
-                        .build())
-                .iterateAll()
-                .flatMap { it.value.instancesList ?: emptyList() }
-                .forEach {
-                    val metadata = it.metadata.itemsList?.associateBy(
-                            { items -> items.key },
-                            { items -> items.value })
-                            ?: emptyMap()
+        var request = AggregatedListInstancesHttpRequest.newBuilder()
+                .setProject(ProjectName.of(myProjectId).toString())
+                .build()
 
-                    if (metadata[GoogleConstants.TAG_SERVER] != myServerId) return@forEach
-                    if (metadata[GoogleConstants.TAG_PROFILE] != myProfileId) return@forEach
-                    if (metadata[GoogleConstants.TAG_DATA].isNullOrEmpty()) return@forEach
-                    metadata[GoogleConstants.TAG_SOURCE]?.let { sourceId ->
-                        val list = map.getOrPut(sourceId) { mutableListOf() }
-                        list.add(it)
+        while (true) {
+            val response = try {
+                instanceClient.aggregatedListInstancesCallable()
+                        .futureCall(request)
+                        .get(GOOGLE_API_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (e: TimeoutException) {
+                throw CloudException("$GOOGLE_API_TIMEOUT_SECONDS seconds timeout exceeded while listing instances in Google Cloud", e)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CloudException("Interrupted while listing instances in Google Cloud", e)
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            }
+
+            response.itemsMap?.values.orEmpty()
+                    .flatMap { it.instancesList ?: emptyList() }
+                    .forEach {
+                        val metadata = it.metadata.itemsList?.associateBy(
+                                { items -> items.key },
+                                { items -> items.value })
+                                ?: emptyMap()
+
+                        if (metadata[GoogleConstants.TAG_SERVER] != myServerId) return@forEach
+                        if (metadata[GoogleConstants.TAG_PROFILE] != myProfileId) return@forEach
+                        if (metadata[GoogleConstants.TAG_DATA].isNullOrEmpty()) return@forEach
+                        metadata[GoogleConstants.TAG_SOURCE]?.let { sourceId ->
+                            val list = map.getOrPut(sourceId) { mutableListOf() }
+                            list.add(it)
+                        }
                     }
-                }
+
+            if (response.nextPageToken.isNullOrEmpty()) break
+            request = request.toBuilder().setPageToken(response.nextPageToken).build()
+        }
 
         val result = hashMapOf<GoogleCloudImage, MutableMap<String, R>>()
 
@@ -533,7 +549,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
             map[image.imageDetails.sourceId]?.let { foundInstances ->
                 foundInstances.forEach {
                     val name = it.name
-                    val zone = it.zone.substringAfterLast('/')
+                    val zone = ProjectZoneName.parse(it.zone).zone
                     @Suppress("UNCHECKED_CAST")
                     instances[name] = GoogleInstance(it, zone) as R
 
@@ -564,7 +580,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     private fun getOperation(operationId: String, projectId: String, zone: String): Operation? {
-        return operationsClient.get(projectId, zone, operationId)
+        return operationsClient.getZoneOperation(ProjectZoneOperationName.of(operationId, projectId, zone))
     }
 
     fun setServerId(serverId: String?) {
@@ -575,71 +591,63 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         myProfileId = profileId
     }
 
-    private val operationsClient: ZoneOperationsClient by lazy {
-        ZoneOperationsClient.create(ZoneOperationsSettings.newBuilder()
-            .setCredentialsProvider(getCredentialsProvider { ZoneOperationsSettings.getDefaultServiceScopes() })
+    private val operationsClient: ZoneOperationClient by lazy {
+        ZoneOperationClient.create(ZoneOperationSettings.newBuilder()
+            .setCredentialsProvider(getCredentialsProvider { ZoneSettings.getDefaultServiceScopes() })
             .build())
     }
 
-    private val projectClient: ProjectsClient by lazy {
-        ProjectsClient.create(ProjectsSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { ProjectsSettings.getDefaultServiceScopes() })
+    private val projectClient: ProjectClient by lazy {
+        ProjectClient.create(ProjectSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { ProjectSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val instanceClient: InstancesClient by lazy {
-        InstancesClient.create(InstancesSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { InstancesSettings.getDefaultServiceScopes() })
-                .apply {
-                    // Prevents instances.aggregatedList from hanging server startup indefinitely,
-                    // see https://youtrack.jetbrains.com/issue/TW-83415
-                    aggregatedListSettings().retrySettings = aggregatedListSettings().retrySettings
-                            .toBuilder()
-                            .setTotalTimeoutDuration(Duration.ofSeconds(GOOGLE_API_TIMEOUT_SECONDS))
-                            .build()
-                }
+    private val instanceClient: InstanceClient by lazy {
+        InstanceClient.create(InstanceSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { InstanceSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val imageClient: ImagesClient by lazy {
-        ImagesClient.create(ImagesSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { ImagesSettings.getDefaultServiceScopes() })
+    private val imageClient: ImageClient by lazy {
+        ImageClient.create(ImageSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { ImageSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val zoneClient: ZonesClient by lazy {
-        ZonesClient.create(ZonesSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { ZonesSettings.getDefaultServiceScopes() })
+    private val zoneClient: ZoneClient by lazy {
+        ZoneClient.create(ZoneSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { ZoneSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val machineTypeClient: MachineTypesClient by lazy {
-        MachineTypesClient.create(MachineTypesSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { MachineTypesSettings.getDefaultServiceScopes() })
+    private val machineTypeClient: MachineTypeClient by lazy {
+        MachineTypeClient.create(MachineTypeSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { MachineTypeSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val networkClient: NetworksClient by lazy {
-        NetworksClient.create(NetworksSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { NetworksSettings.getDefaultServiceScopes() })
+    private val networkClient: NetworkClient by lazy {
+        NetworkClient.create(NetworkSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { NetworkSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val subNetworkClient: SubnetworksClient by lazy {
-        SubnetworksClient.create(SubnetworksSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { SubnetworksSettings.getDefaultServiceScopes() })
+    private val subNetworkClient: SubnetworkClient by lazy {
+        SubnetworkClient.create(SubnetworkSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { SubnetworkSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val diskTypeClient: DiskTypesClient by lazy {
-        DiskTypesClient.create(DiskTypesSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { DiskTypesSettings.getDefaultServiceScopes() })
+    private val diskTypeClient: DiskTypeClient by lazy {
+        DiskTypeClient.create(DiskTypeSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { DiskTypeSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val instanceTemplateClient: InstanceTemplatesClient by lazy {
-        InstanceTemplatesClient.create(InstanceTemplatesSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { InstanceTemplatesSettings.getDefaultServiceScopes() })
+    private val instanceTemplateClient: InstanceTemplateClient by lazy {
+        InstanceTemplateClient.create(InstanceTemplateSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { InstanceTemplateSettings.getDefaultServiceScopes() })
                 .build())
     }
 
