@@ -11,7 +11,7 @@ import jetbrains.buildServer.clouds.google.GoogleCloudInstance
 /**
  * Google API connector.
  */
-interface GoogleApiConnector : CloudApiConnector<GoogleCloudImage, GoogleCloudInstance> {
+interface GoogleApiConnector : CloudApiConnector<GoogleCloudImage, GoogleCloudInstance>, AutoCloseable {
     suspend fun createImageInstance(instance: GoogleCloudInstance, userData: CloudInstanceUserData): Operation
 
     suspend fun createTemplateInstance(instance: GoogleCloudInstance, userData: CloudInstanceUserData): Operation

@@ -33,6 +33,8 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private var myAccessKey: String? = null
     private var myEndpoint: String? = null
     private var myFetchInstancesTimeoutMs = 120_000L
+    private val myClients = mutableListOf<AutoCloseable>()
+    private var myClosed = false
 
     constructor(accessKey: String) {
         myAccessKey = accessKey
@@ -54,12 +56,27 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         myProjectId = ServiceOptions.getDefaultProjectId()
     }
 
-    /** For tests: lists instances from [endpoint] instead of Google. */
+    /** For tests: lists instances and zones from [endpoint] instead of Google. */
     internal constructor(credentials: GoogleCredentials, projectId: String, endpoint: String, fetchInstancesTimeoutMs: Long) {
         myCredentials = credentials
         myProjectId = projectId
         myEndpoint = endpoint
         myFetchInstancesTimeoutMs = fetchInstancesTimeoutMs
+    }
+
+    override fun close() {
+        val clients = synchronized(this) {
+            myClosed = true
+            myInstanceClient = null
+            myClients.toList().also { myClients.clear() }
+        }
+        clients.forEach { client ->
+            try {
+                client.close()
+            } catch (e: Exception) {
+                LOG.warn("Failed to close Google Cloud client", e)
+            }
+        }
     }
 
     override fun test() {
@@ -585,9 +602,12 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 // gax can't stop the HTTP read behind the timed-out call, which keeps one of the client's
                 // four threads busy until the response ends. Leave it to finish there and use a new client,
                 // so that later calls don't queue behind it.
-                client.shutdown()
                 synchronized(this) {
-                    if (myInstanceClient === client) myInstanceClient = null
+                    if (myInstanceClient === client) {
+                        client.shutdown()
+                        myClients.remove(client)
+                        myInstanceClient = null
+                    }
                 }
             }
             listed
@@ -618,68 +638,76 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         myProfileId = profileId
     }
 
-    private val operationsClient: ZoneOperationClient by lazy {
+    private fun <T : AutoCloseable> createClient(factory: () -> T): T = synchronized(this) {
+        check(!myClosed) { "Google API connector is closed" }
+        factory().also { myClients.add(it) }
+    }
+
+    private fun <T : AutoCloseable> lazyClient(factory: () -> T): Lazy<T> = lazy { createClient(factory) }
+
+    private val operationsClient: ZoneOperationClient by lazyClient {
         ZoneOperationClient.create(ZoneOperationSettings.newBuilder()
             .setCredentialsProvider(getCredentialsProvider { ZoneSettings.getDefaultServiceScopes() })
             .build())
     }
 
-    private val projectClient: ProjectClient by lazy {
+    private val projectClient: ProjectClient by lazyClient {
         ProjectClient.create(ProjectSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { ProjectSettings.getDefaultServiceScopes() })
                 .build())
     }
 
     // Replaced after a listing timeout, see listInstances.
-    @Volatile
     private var myInstanceClient: InstanceClient? = null
 
     private val instanceClient: InstanceClient
-        get() = myInstanceClient ?: synchronized(this) {
-            myInstanceClient ?: InstanceClient.create(InstanceSettings.newBuilder()
+        get() = synchronized(this) {
+            myInstanceClient ?: createClient {
+                InstanceClient.create(InstanceSettings.newBuilder()
                     .setCredentialsProvider(getCredentialsProvider { InstanceSettings.getDefaultServiceScopes() })
                     .apply { myEndpoint?.let { endpoint = it } }
                     .build())
-                    .also { myInstanceClient = it }
+            }.also { myInstanceClient = it }
         }
 
-    private val imageClient: ImageClient by lazy {
+    private val imageClient: ImageClient by lazyClient {
         ImageClient.create(ImageSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { ImageSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val zoneClient: ZoneClient by lazy {
+    private val zoneClient: ZoneClient by lazyClient {
         ZoneClient.create(ZoneSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { ZoneSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
-    private val machineTypeClient: MachineTypeClient by lazy {
+    private val machineTypeClient: MachineTypeClient by lazyClient {
         MachineTypeClient.create(MachineTypeSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { MachineTypeSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val networkClient: NetworkClient by lazy {
+    private val networkClient: NetworkClient by lazyClient {
         NetworkClient.create(NetworkSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { NetworkSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val subNetworkClient: SubnetworkClient by lazy {
+    private val subNetworkClient: SubnetworkClient by lazyClient {
         SubnetworkClient.create(SubnetworkSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { SubnetworkSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val diskTypeClient: DiskTypeClient by lazy {
+    private val diskTypeClient: DiskTypeClient by lazyClient {
         DiskTypeClient.create(DiskTypeSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { DiskTypeSettings.getDefaultServiceScopes() })
                 .build())
     }
 
-    private val instanceTemplateClient: InstanceTemplateClient by lazy {
+    private val instanceTemplateClient: InstanceTemplateClient by lazyClient {
         InstanceTemplateClient.create(InstanceTemplateSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { InstanceTemplateSettings.getDefaultServiceScopes() })
                 .build())

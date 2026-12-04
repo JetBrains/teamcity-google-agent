@@ -59,6 +59,7 @@ class InstanceListingTimeoutTest {
     @AfterMethod
     fun tearDown() {
         released.countDown()
+        connector.close()
         server.stop(0)
         (server.executor as ExecutorService).shutdown()
     }

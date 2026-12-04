@@ -17,16 +17,17 @@ internal abstract class GoogleResourceHandler : ResourceHandler {
         val propsBean = BasePropertiesBean(null)
         PluginPropertiesUtil.bindPropertiesFromRequest(parameters, propsBean, true)
 
-        val props = propsBean.properties
+        return createConnector(propsBean.properties).use { handle(it, parameters) }
+    }
+
+    protected open fun createConnector(props: Map<String, String>): GoogleApiConnector {
         val credentialsType = props[GoogleConstants.CREDENTIALS_TYPE]
-        val apiConnector = if (credentialsType != GoogleConstants.CREDENTIALS_ENVIRONMENT) {
+        return if (credentialsType != GoogleConstants.CREDENTIALS_ENVIRONMENT) {
             val accessKey = props[GoogleConstants.ACCESS_KEY]!!
             GoogleApiConnectorImpl(accessKey)
         } else {
             GoogleApiConnectorImpl()
         }
-
-        return handle(apiConnector, parameters)
     }
 
     protected abstract suspend fun handle(connector: GoogleApiConnector, parameters: Map<String, String>): Content
