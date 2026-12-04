@@ -29,6 +29,10 @@ public abstract class GoogleCloudClientBase<G extends AbstractCloudInstance<T>, 
 
   private static final Logger LOG = Logger.getInstance(GoogleCloudClientBase.class.getName());
   private final GoogleCloudImagesHolder myImagesHolder;
+  // Every image of a profile lists the same instances, so once that fails while the client is created,
+  // the remaining images reuse the error instead of making TeamCity wait again (TW-83415).
+  // The update task retries all of them right after.
+  private CheckedCloudException myFetchInstancesError;
 
   public GoogleCloudClientBase(@NotNull final CloudClientParameters params,
                                @NotNull final CloudApiConnector<T, G> apiConnector,
@@ -96,11 +100,14 @@ public abstract class GoogleCloudClientBase<G extends AbstractCloudInstance<T>, 
       for (G instance : image.getInstances()) {
         cloudImage.addInstance(instance);
       }
+    } else if (myFetchInstancesError != null) {
+      cloudImage.updateErrors(TypedCloudErrorInfo.fromException(myFetchInstancesError));
     } else {
       try {
         final Map<String, AbstractInstance> realInstances = myApiConnector.fetchInstances(cloudImage);
         cloudImage.detectNewInstances(realInstances);
       } catch (CheckedCloudException e) {
+        myFetchInstancesError = e;
         final String message = String.format("Failed to get instances for image %s: %s", sourceId, e.getMessage());
         LOG.warnAndDebugDetails(message, e);
         cloudImage.updateErrors(TypedCloudErrorInfo.fromException(e));

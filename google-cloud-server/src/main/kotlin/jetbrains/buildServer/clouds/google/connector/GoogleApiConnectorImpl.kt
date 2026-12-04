@@ -16,6 +16,7 @@ import com.intellij.openapi.diagnostic.Logger
 import jetbrains.buildServer.clouds.CloudException
 import jetbrains.buildServer.clouds.CloudInstanceUserData
 import jetbrains.buildServer.clouds.base.connector.AbstractInstance
+import jetbrains.buildServer.clouds.base.errors.CheckedCloudException
 import jetbrains.buildServer.clouds.base.errors.TypedCloudErrorInfo
 import jetbrains.buildServer.clouds.google.*
 import jetbrains.buildServer.clouds.google.utils.AlphaNumericStringComparator
@@ -30,6 +31,8 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val myCredentials: GoogleCredentials
     private var myProjectId: String? = null
     private var myAccessKey: String? = null
+    private var myEndpoint: String? = null
+    private var myFetchInstancesTimeoutMs = 120_000L
 
     constructor(accessKey: String) {
         myAccessKey = accessKey
@@ -49,6 +52,14 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     constructor() {
         myCredentials = GoogleCredentials.getApplicationDefault()
         myProjectId = ServiceOptions.getDefaultProjectId()
+    }
+
+    /** For tests: lists instances from [endpoint] instead of Google. */
+    internal constructor(credentials: GoogleCredentials, projectId: String, endpoint: String, fetchInstancesTimeoutMs: Long) {
+        myCredentials = credentials
+        myProjectId = projectId
+        myEndpoint = endpoint
+        myFetchInstancesTimeoutMs = fetchInstancesTimeoutMs
     }
 
     override fun test() {
@@ -500,9 +511,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     override fun <R : AbstractInstance?> fetchInstances(images: MutableCollection<GoogleCloudImage>)
             : MutableMap<GoogleCloudImage, MutableMap<String, R>> {
         val map = mutableMapOf<String, MutableList<Instance>>()
-        instanceClient.aggregatedListInstances(ProjectName.of(myProjectId))
-                .iterateAll()
-                .flatMap { it.instancesList ?: emptyList() }
+        listInstances()
                 .forEach {
                     val metadata = it.metadata.itemsList?.associateBy(
                             { items -> items.key },
@@ -547,6 +556,48 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         return result
     }
 
+    /**
+     * Lists all instances, with one deadline for all pages, so that a request that never completes
+     * cannot block TeamCity server startup (TW-83415). The SDK's own timeouts don't cover that.
+     * Failures are reported as [CheckedCloudException], which callers handle and retry later.
+     */
+    private fun listInstances(): List<Instance> {
+        val instances = try {
+            val client = instanceClient
+            val listed = runBlocking {
+                withTimeoutOrNull(myFetchInstancesTimeoutMs) {
+                    val result = mutableListOf<Instance>()
+                    var page = client.aggregatedListInstancesPagedCallable()
+                            .futureCall(AggregatedListInstancesHttpRequest.newBuilder()
+                                    .setProject(ProjectName.format(myProjectId))
+                                    .build())
+                            .await()
+                            .page
+                    while (true) {
+                        page.values.flatMapTo(result) { it.instancesList.orEmpty() }
+                        if (!page.hasNextPage()) break
+                        page = page.nextPageAsync.await()
+                    }
+                    result
+                }
+            }
+            if (listed == null) {
+                // gax can't stop the HTTP read behind the timed-out call, which keeps one of the client's
+                // four threads busy until the response ends. Leave it to finish there and use a new client,
+                // so that later calls don't queue behind it.
+                client.shutdown()
+                synchronized(this) {
+                    if (myInstanceClient === client) myInstanceClient = null
+                }
+            }
+            listed
+        } catch (e: Exception) {
+            if (e is InterruptedException) Thread.currentThread().interrupt()
+            throw CheckedCloudException("Failed to list instances in Google Cloud: ${e.message}", e)
+        }
+        return instances ?: throw CheckedCloudException("Listing instances in Google Cloud took more than ${myFetchInstancesTimeoutMs / 1000} seconds")
+    }
+
     private fun generalDescriptionFromError(err: Errors?): String {
         return if (err != null) {
             "${err.code}: ${err.message}"
@@ -579,11 +630,18 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 .build())
     }
 
-    private val instanceClient: InstanceClient by lazy {
-        InstanceClient.create(InstanceSettings.newBuilder()
-                .setCredentialsProvider(getCredentialsProvider { InstanceSettings.getDefaultServiceScopes() })
-                .build())
-    }
+    // Replaced after a listing timeout, see listInstances.
+    @Volatile
+    private var myInstanceClient: InstanceClient? = null
+
+    private val instanceClient: InstanceClient
+        get() = myInstanceClient ?: synchronized(this) {
+            myInstanceClient ?: InstanceClient.create(InstanceSettings.newBuilder()
+                    .setCredentialsProvider(getCredentialsProvider { InstanceSettings.getDefaultServiceScopes() })
+                    .apply { myEndpoint?.let { endpoint = it } }
+                    .build())
+                    .also { myInstanceClient = it }
+        }
 
     private val imageClient: ImageClient by lazy {
         ImageClient.create(ImageSettings.newBuilder()

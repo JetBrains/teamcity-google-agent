@@ -55,8 +55,18 @@ DisposableHandle, CoroutineScope {
         }
     }
 
+    // Until instances are listed once, the ones already running are unknown,
+    // so starting more could go over the limit (TW-83415).
+    @Volatile
+    private var myInstancesListed = false
+
+    override fun detectNewInstances(realInstances: Map<String, AbstractInstance>) {
+        super.detectNewInstances(realInstances)
+        myInstancesListed = true
+    }
+
     override fun canStartNewInstance(): Boolean {
-        return activeInstances.size < myImageDetails.maxInstances
+        return myInstancesListed && activeInstances.size < myImageDetails.maxInstances
     }
 
     override fun startNewInstance(userData: CloudInstanceUserData): GoogleCloudInstance = runBlocking {
