@@ -6,14 +6,18 @@ import com.google.api.client.googleapis.util.Utils
 import com.google.api.client.json.GenericJson
 import com.google.api.gax.core.CredentialsProvider
 import com.google.api.gax.core.FixedCredentialsProvider
+import com.google.api.gax.core.NoCredentialsProvider
+import com.google.api.gax.rpc.NotFoundException
 import com.google.api.gax.rpc.PermissionDeniedException
 import com.google.api.gax.rpc.StatusCode
 import com.google.auth.oauth2.GoogleCredentials
+import com.google.cloud.NoCredentials
 import com.google.cloud.ServiceOptions
 import com.google.cloud.compute.v1.*
 import com.google.cloud.resourcemanager.ResourceManagerOptions
 import com.intellij.openapi.diagnostic.Logger
 import jetbrains.buildServer.clouds.CloudException
+import jetbrains.buildServer.serverSide.TeamCityProperties
 import jetbrains.buildServer.clouds.CloudInstanceUserData
 import jetbrains.buildServer.clouds.base.connector.AbstractInstance
 import jetbrains.buildServer.clouds.base.errors.CheckedCloudException
@@ -31,7 +35,8 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val myCredentials: GoogleCredentials
     private var myProjectId: String? = null
     private var myAccessKey: String? = null
-    private var myEndpoint: String? = null
+    // Undocumented hook for the test harness: points every Google client at an emulator.
+    private var myEndpoint: String? = TeamCityProperties.getPropertyOrNull("teamcity.google.api.endpoint")
     private var myFetchInstancesTimeoutMs = 120_000L
     private val myClients = mutableListOf<AutoCloseable>()
     private var myClosed = false
@@ -81,7 +86,10 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
     override fun test() {
         val resourceManager = ResourceManagerOptions.newBuilder()
-                .setCredentials(myCredentials)
+                .apply {
+                    val endpoint = myEndpoint
+                    if (endpoint != null) setHost(endpoint).setCredentials(NoCredentials.getInstance()) else setCredentials(myCredentials)
+                }
                 .build()
                 .service
 
@@ -446,11 +454,15 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     private suspend fun getVpcHostProjects(): Project? {
-        return projectClient.getXpnHostCallable().futureCall(
-            GetXpnHostProjectRequest.newBuilder()
-                .setProject(myProjectId)
-                .build()
-        ).await()
+        return try {
+            projectClient.getXpnHostCallable().futureCall(
+                GetXpnHostProjectRequest.newBuilder()
+                    .setProject(myProjectId)
+                    .build()
+            ).await()
+        } catch (e: NotFoundException) {
+            null
+        }
     }
 
     override suspend fun getNetworks() = coroutineScope {
@@ -654,12 +666,14 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val operationsClient: ZoneOperationsClient by lazyClient {
         ZoneOperationsClient.create(ZoneOperationsSettings.newBuilder()
             .setCredentialsProvider(getCredentialsProvider { ZonesSettings.getDefaultServiceScopes() })
+            .apply { myEndpoint?.let { endpoint = it } }
             .build())
     }
 
     private val projectClient: ProjectsClient by lazyClient {
         ProjectsClient.create(ProjectsSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { ProjectsSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
@@ -679,6 +693,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val imageClient: ImagesClient by lazyClient {
         ImagesClient.create(ImagesSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { ImagesSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
@@ -692,34 +707,40 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val machineTypeClient: MachineTypesClient by lazyClient {
         MachineTypesClient.create(MachineTypesSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { MachineTypesSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
     private val networkClient: NetworksClient by lazyClient {
         NetworksClient.create(NetworksSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { NetworksSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
     private val subNetworkClient: SubnetworksClient by lazyClient {
         SubnetworksClient.create(SubnetworksSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { SubnetworksSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
     private val diskTypeClient: DiskTypesClient by lazyClient {
         DiskTypesClient.create(DiskTypesSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { DiskTypesSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
     private val instanceTemplateClient: InstanceTemplatesClient by lazyClient {
         InstanceTemplatesClient.create(InstanceTemplatesSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { InstanceTemplatesSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
     private fun getCredentialsProvider(getScopes: () -> List<String>): CredentialsProvider {
+        if (myEndpoint != null) return NoCredentialsProvider.create()
         val credentials = if (myCredentials.createScopedRequired()) {
             myCredentials.createScoped(getScopes())
         } else {
