@@ -156,7 +156,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         val networkName = network?.selfLink ?: "projects/$myProjectId/global/networks/$networkId"
 
         val networkInterface = NetworkInterface.newBuilder()
-            .setName(networkName)
+            .setNetwork(networkName)
             .apply {
                 if (details.subnetManually && !details.subnetInput.isNullOrBlank()) {
                     subnetwork = parseSubnetFromURL(details.subnetInput)
