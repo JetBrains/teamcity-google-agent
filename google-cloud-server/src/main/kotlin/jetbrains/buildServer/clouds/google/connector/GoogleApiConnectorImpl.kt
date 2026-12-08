@@ -188,7 +188,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                                 }
                                 .apply {
                                     if (!details.diskSizeGb.isNullOrBlank()) {
-                                        diskSizeGb = details.diskSizeGb.toLongOrNull()
+                                        diskSizeGb = details.diskSizeGb.trim().toLongOrNull()
                                             ?: throw CloudException("Invalid disk size \"${details.diskSizeGb}\": a whole number of GB is expected")
                                     }
                                 }

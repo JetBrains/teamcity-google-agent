@@ -32,13 +32,14 @@ class GoogleInstance internal constructor(private val instance: Instance, zone: 
     }
 
     override fun getStartDate(): Date? {
+        if (instance.creationTimestamp.isEmpty()) return null
         return DATE_FORMAT.parse(instance.creationTimestamp)
     }
 
     override fun getIpAddress(): String? {
         val interfaces = instance.networkInterfacesList
         if (interfaces.isEmpty()) return null
-        return interfaces[0].networkIP
+        return interfaces[0].networkIP.ifEmpty { null }
     }
 
     override fun getInstanceStatus(): InstanceStatus {
