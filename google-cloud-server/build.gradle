@@ -22,6 +22,8 @@ dependencies {
     compile "org.jetbrains.kotlinx:kotlinx-coroutines-core:$kotlinx_version"
     compile "com.google.cloud:google-cloud-compute:$google_sdk"
     compile "com.google.cloud:google-cloud-resourcemanager:$google_sdk"
+    compile "com.google.code.gson:gson:$gson_version"
+    compile "org.apache.httpcomponents:httpclient:$httpclient_version"
     implementation("com.google.auth:google-auth-library-oauth2-http:1.13.0")
 
     provided "org.jetbrains.teamcity.internal:server:$teamcityVersion"
