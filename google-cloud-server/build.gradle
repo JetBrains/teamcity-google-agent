@@ -23,8 +23,7 @@ dependencies {
     implementation "com.google.cloud:google-cloud-compute:$google_compute_sdk"
     implementation "com.google.cloud:google-cloud-resourcemanager:$google_resourcemanager_sdk"
     implementation "com.google.code.gson:gson:$gson_version"
-    implementation "org.apache.httpcomponents:httpclient:$httpclient_version"
-    implementation("com.google.auth:google-auth-library-oauth2-http:1.57.0")
+    implementation("com.google.auth:google-auth-library-oauth2-http:$google_auth_version")
 
     provided "org.jetbrains.teamcity.internal:server:$teamcityVersion"
     testImplementation "org.testng:testng:$testng_version"
