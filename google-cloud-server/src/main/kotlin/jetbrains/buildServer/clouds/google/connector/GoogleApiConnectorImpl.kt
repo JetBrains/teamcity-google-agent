@@ -7,7 +7,6 @@ import com.google.api.client.json.GenericJson
 import com.google.api.gax.core.CredentialsProvider
 import com.google.api.gax.core.FixedCredentialsProvider
 import com.google.api.gax.rpc.PermissionDeniedException
-import com.google.api.gax.rpc.StatusCode
 import com.google.auth.oauth2.GoogleCredentials
 import com.google.cloud.ServiceOptions
 import com.google.cloud.compute.v1.*
@@ -26,7 +25,9 @@ import kotlinx.coroutines.*
 class GoogleApiConnectorImpl : GoogleApiConnector {
 
     private val comparator = AlphaNumericStringComparator()
+    @Volatile
     private var myServerId: String? = null
+    @Volatile
     private var myProfileId: String? = null
     private val myCredentials: GoogleCredentials
     private var myProjectId: String? = null
@@ -133,11 +134,10 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
         val instanceBootImageProject = if (details.sourceProject.isNullOrBlank()) myProjectId else details.sourceProject
 
-        @Suppress("IMPLICIT_CAST_TO_ANY")
         val instanceBootImage = when(details.imageType) {
             GoogleCloudImageType.Image -> "projects/$instanceBootImageProject/global/images/${details.sourceImage}"
             GoogleCloudImageType.ImageFamily -> "projects/$instanceBootImageProject/global/images/family/${details.sourceImageFamily}"
-            else -> LOG.warn("Invalid imageType: ${details.imageType}")
+            else -> throw CloudException("Invalid imageType: ${details.imageType}")
         }
 
         LOG.info("Creating instance from ${details.imageType}, using source: $instanceBootImage")
@@ -172,7 +172,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 .setMachineType("projects/$myProjectId/zones/$zone/machineTypes/$machineType")
                 .addDisks(AttachedDisk.newBuilder()
                         .setInitializeParams(AttachedDiskInitializeParams.newBuilder()
-                                .setSourceImage(instanceBootImage as String?)
+                                .setSourceImage(instanceBootImage)
                                 .apply {
                                     if (!details.diskType.isNullOrBlank()) {
                                         diskType = "projects/$myProjectId/zones/$zone/diskTypes/${details.diskType}"
@@ -471,11 +471,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
             return networks.iterateAll().toList()
         } catch (e: PermissionDeniedException) {
-            if (e.statusCode.code == StatusCode.Code.PERMISSION_DENIED) {
-                return emptyList()
-            } else {
-                throw RuntimeException(e.cause)
-            }
+            return emptyList()
         }
     }
 
@@ -503,11 +499,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
             return subNetworks.iterateAll().toList()
         } catch (e: PermissionDeniedException) {
-            if (e.statusCode.code == StatusCode.Code.PERMISSION_DENIED) {
-                return emptyList()
-            } else {
-                throw RuntimeException(e.cause)
-            }
+            return emptyList()
         }
     }
 
