@@ -7,7 +7,7 @@ dependencies {
 
     provided "org.jetbrains.teamcity:cloud-interface:$teamcityVersion"
     provided "org.jetbrains.teamcity:cloud-shared:$teamcityVersion"
-    provided 'com.google.code.gson:gson:2.5'
+    provided 'com.google.code.gson:gson:2.8.9'
     testCompile 'org.testng:testng:6.8'
 }
 
