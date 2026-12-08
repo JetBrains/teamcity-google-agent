@@ -1,7 +1,7 @@
 
 
 plugins {
-    id 'com.github.rodm.teamcity-agent' version "1.4.1"
+    id 'io.github.rodm.teamcity-agent' version "1.5.6"
 }
 
 teamcity {
@@ -12,16 +12,16 @@ teamcity {
 }
 
 dependencies {
-    compile project(':google-cloud-common')
-    compile "org.jetbrains.kotlin:kotlin-stdlib"
-    compile 'com.google.code.gson:gson:2.14.0'
-    compile 'org.apache.httpcomponents:httpclient:4.5.14'
+    implementation project(':google-cloud-common')
+    implementation "org.jetbrains.kotlin:kotlin-stdlib"
+    implementation "com.google.code.gson:gson:$gson_version"
+    implementation "org.apache.httpcomponents:httpclient:$httpclient_version"
     provided "org.jetbrains.teamcity:cloud-interface:$teamcityVersion"
     provided "org.jetbrains.teamcity:cloud-shared:$teamcityVersion"
     provided "org.jetbrains.teamcity.internal:agent:$teamcityVersion"
-    testCompile 'org.testng:testng:6.8'
-    testCompile 'org.jmock:jmock:2.5.1'
-    testCompile 'org.jmock:jmock-legacy:2.5.1'
+    testImplementation "org.testng:testng:$testng_version"
+    testImplementation "org.jmock:jmock:$jmock_version"
+    testImplementation "org.jmock:jmock-legacy:$jmock_version"
 }
 
 agentPlugin.version = null
