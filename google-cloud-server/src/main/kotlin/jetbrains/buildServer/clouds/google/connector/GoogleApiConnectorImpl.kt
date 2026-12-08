@@ -36,7 +36,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val myCredentials: GoogleCredentials
     private var myProjectId: String? = null
     private var myAccessKey: String? = null
-    // Undocumented hook for the test harness: points every Google client at an emulator.
+    // Internal property that points every Google client at another endpoint, such as an emulator.
     private var myEndpoint: String? = TeamCityProperties.getPropertyOrNull("teamcity.google.api.endpoint")
     private var myFetchInstancesTimeoutMs = 120_000L
     private val myClients = mutableListOf<AutoCloseable>()
