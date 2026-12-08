@@ -72,7 +72,6 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     override fun close() {
         val clients = synchronized(this) {
             myClosed = true
-            myInstanceClient = null
             myClients.toList().also { myClients.clear() }
         }
         clients.forEach { client ->
@@ -598,11 +597,10 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
      */
     private fun listInstances(): List<Instance> {
         val instances = try {
-            val client = instanceClient
-            val listed = runBlocking {
+            runBlocking {
                 withTimeoutOrNull(myFetchInstancesTimeoutMs) {
                     val result = mutableListOf<Instance>()
-                    var page = client.aggregatedListPagedCallable()
+                    var page = instanceClient.aggregatedListPagedCallable()
                             .futureCall(AggregatedListInstancesRequest.newBuilder()
                                     .setProject(myProjectId)
                                     .build())
@@ -616,19 +614,6 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                     result
                 }
             }
-            if (listed == null) {
-                // gax can't stop the HTTP read behind the timed-out call, which keeps one of the client's
-                // four threads busy until the response ends. Leave it to finish there and use a new client,
-                // so that later calls don't queue behind it.
-                synchronized(this) {
-                    if (myInstanceClient === client) {
-                        client.shutdown()
-                        myClients.remove(client)
-                        myInstanceClient = null
-                    }
-                }
-            }
-            listed
         } catch (e: Exception) {
             if (e is InterruptedException) Thread.currentThread().interrupt()
             throw CheckedCloudException("Failed to list instances in Google Cloud: ${e.message}", e)
@@ -677,18 +662,12 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 .build())
     }
 
-    // Replaced after a listing timeout, see listInstances.
-    private var myInstanceClient: InstancesClient? = null
-
-    private val instanceClient: InstancesClient
-        get() = synchronized(this) {
-            myInstanceClient ?: createClient {
-                InstancesClient.create(InstancesSettings.newBuilder()
-                    .setCredentialsProvider(getCredentialsProvider { InstancesSettings.getDefaultServiceScopes() })
-                    .apply { myEndpoint?.let { endpoint = it } }
-                    .build())
-            }.also { myInstanceClient = it }
-        }
+    private val instanceClient: InstancesClient by lazyClient {
+        InstancesClient.create(InstancesSettings.newBuilder()
+                .setCredentialsProvider(getCredentialsProvider { InstancesSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
+                .build())
+    }
 
     private val imageClient: ImagesClient by lazyClient {
         ImagesClient.create(ImagesSettings.newBuilder()
