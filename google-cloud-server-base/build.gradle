@@ -1,14 +1,14 @@
 plugins {
-    id 'com.github.rodm.teamcity-server' version "1.4.1"
+    id 'io.github.rodm.teamcity-server' version "1.5.6"
 }
 
 dependencies {
-    compile project(':google-cloud-common')
+    implementation project(':google-cloud-common')
 
     provided "org.jetbrains.teamcity:cloud-interface:$teamcityVersion"
     provided "org.jetbrains.teamcity:cloud-shared:$teamcityVersion"
     provided "com.google.code.gson:gson:$gson_version"
-    testCompile "org.testng:testng:$testng_version"
+    testImplementation "org.testng:testng:$testng_version"
 }
 
 teamcity {
