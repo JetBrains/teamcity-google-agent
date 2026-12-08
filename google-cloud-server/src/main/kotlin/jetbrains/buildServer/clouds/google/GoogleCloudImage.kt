@@ -122,7 +122,7 @@ DisposableHandle, CoroutineScope {
     }
 
     private fun processOperationResult(instance: GoogleCloudInstance, operation: Operation) {
-        instance.startOperationId = operation.id
+        instance.startOperationId = java.lang.Long.toUnsignedString(operation.id)
         instance.status = InstanceStatus.RUNNING
     }
 

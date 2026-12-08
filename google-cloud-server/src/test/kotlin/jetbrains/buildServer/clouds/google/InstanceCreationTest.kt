@@ -115,8 +115,8 @@ class InstanceCreationTest {
         try {
             val path = exchange.requestURI.path
             when {
-                // No Shared VPC host project: the SDK reads the empty response as none.
-                path.endsWith("/getXpnHost") -> send(exchange, "")
+                // No Shared VPC host project: an empty project, whose name reads as empty.
+                path.endsWith("/getXpnHost") -> send(exchange, "{}")
                 path.endsWith("/global/networks") -> send(exchange, NETWORKS)
                 exchange.requestMethod == "POST" && path.endsWith("/zones/$ZONE/instances") -> {
                     val body = exchange.requestBody.readBytes().toString(Charsets.UTF_8)

@@ -3,6 +3,7 @@ package jetbrains.buildServer.clouds.google
 import com.google.cloud.compute.v1.Instance
 import com.google.cloud.compute.v1.Items
 import com.google.cloud.compute.v1.Metadata
+import com.google.cloud.compute.v1.NetworkInterface
 import jetbrains.buildServer.clouds.google.connector.GoogleInstance
 import org.testng.Assert.assertEquals
 import org.testng.Assert.assertNull
@@ -19,9 +20,14 @@ class GoogleInstanceTest {
         assertEquals(instance("2026-12-08T10:00:00.123-08:00").startDate!!.time, 1796752800123L)
     }
 
+    /** Fields that Google leaves out come back as empty strings, which must read as absent. */
     @Test
-    fun startDateIsAbsentWithoutCreationTime() {
-        assertNull(instance(null).startDate)
+    fun absentFieldsAreNull() {
+        val instance = GoogleInstance(instanceBuilder(null)
+                .addNetworkInterfaces(NetworkInterface.getDefaultInstance()).build(), "zone")
+
+        assertNull(instance.ipAddress)
+        assertNull(instance.startDate)
     }
 
     @Test(timeOut = 60_000)
@@ -54,12 +60,13 @@ class GoogleInstanceTest {
         }
     }
 
+    private fun instance(creationTimestamp: String) = GoogleInstance(instanceBuilder(creationTimestamp).build(), "zone")
+
     // Instances listed from Google always carry the metadata of the plugin.
-    private fun instance(creationTimestamp: String?) = GoogleInstance(Instance.newBuilder()
+    private fun instanceBuilder(creationTimestamp: String?) = Instance.newBuilder()
             .setName("a")
             .setMetadata(Metadata.newBuilder()
                     .addItems(Items.newBuilder().setKey(GoogleConstants.TAG_SOURCE).setValue("image").build())
                     .build())
             .apply { creationTimestamp?.let { setCreationTimestamp(it) } }
-            .build(), "zone")
 }
