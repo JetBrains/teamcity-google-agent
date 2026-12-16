@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * TW-83415: listing instances must not block TeamCity when Google doesn't complete its response,
@@ -47,9 +48,10 @@ class InstanceListingTimeoutTest {
         server.createContext("/") { respond(it) }
         server.start()
 
+        System.setProperty(GoogleApiConnectorImpl.LIST_INSTANCES_TIMEOUT_PROPERTY, TIMEOUT_MS.toString())
         connector = GoogleApiConnectorImpl(
                 GoogleCredentials.create(AccessToken("token", Date(Long.MAX_VALUE))),
-                PROJECT, "http://127.0.0.1:${server.address.port}/", TIMEOUT_MS)
+                PROJECT, "http://127.0.0.1:${server.address.port}/")
         connector.setServerId(SERVER_ID)
         connector.setProfileId(PROFILE_ID)
         // Creates the SDK client, so that its startup cost doesn't count against the deadlines below.
@@ -62,6 +64,7 @@ class InstanceListingTimeoutTest {
         connector.close()
         server.stop(0)
         (server.executor as ExecutorService).shutdown()
+        System.clearProperty(GoogleApiConnectorImpl.LIST_INSTANCES_TIMEOUT_PROPERTY)
     }
 
     @Test(timeOut = 30_000)
@@ -114,6 +117,39 @@ class InstanceListingTimeoutTest {
                 image.findInstanceById("a-1") != null && client.errorInfo == null && image.errorInfo == null &&
                         client.canStartNewInstance(image)
             }
+        } finally {
+            client.dispose()
+            idxDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeOut = 30_000)
+    fun clientCreationListsInstancesOnce() {
+        // A listing that succeeds just before the deadline must not be repeated for each image either.
+        val creatingThread = Thread.currentThread()
+        val creationListings = AtomicInteger()
+        val countingListings = object : GoogleApiConnector by connector {
+            override fun checkImage(image: GoogleCloudImage) = emptyArray<TypedCloudErrorInfo>()
+
+            override fun <R : AbstractInstance?> fetchInstances(images: MutableCollection<GoogleCloudImage>): MutableMap<GoogleCloudImage, MutableMap<String, R>> {
+                if (Thread.currentThread() === creatingThread) creationListings.incrementAndGet()
+                return connector.fetchInstances(images)
+            }
+
+            override fun <R : AbstractInstance?> fetchInstances(image: GoogleCloudImage): MutableMap<String, R> {
+                if (Thread.currentThread() === creatingThread) creationListings.incrementAndGet()
+                return connector.fetchInstances(image)
+            }
+        }
+        val idxDir = Files.createTempDirectory("googleIdx").toFile()
+        val client = GoogleCloudClient(Parameters, countingListings, GoogleCloudImagesHolder(), idxDir)
+        try {
+            client.populateImagesData(listOf(image("a"), image("b"), image("c")), 60_000, 60_000)
+
+            assertEquals(creationListings.get(), 1)
+            assertNotNull(client.findImageById("a")!!.findInstanceById("a-1"))
+            client.images.forEach { assertNull(it.errorInfo) }
+            assertTrue(client.findImageById("b")!!.instances.isEmpty())
         } finally {
             client.dispose()
             idxDir.deleteRecursively()

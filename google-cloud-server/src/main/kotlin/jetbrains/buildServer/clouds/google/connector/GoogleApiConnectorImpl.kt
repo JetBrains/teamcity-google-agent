@@ -20,6 +20,7 @@ import jetbrains.buildServer.clouds.base.errors.CheckedCloudException
 import jetbrains.buildServer.clouds.base.errors.TypedCloudErrorInfo
 import jetbrains.buildServer.clouds.google.*
 import jetbrains.buildServer.clouds.google.utils.AlphaNumericStringComparator
+import jetbrains.buildServer.serverSide.TeamCityProperties
 import jetbrains.buildServer.util.StringUtil
 import kotlinx.coroutines.*
 
@@ -32,7 +33,6 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private var myProjectId: String? = null
     private var myAccessKey: String? = null
     private var myEndpoint: String? = null
-    private var myFetchInstancesTimeoutMs = 120_000L
     private val myClients = mutableListOf<AutoCloseable>()
     private var myClosed = false
 
@@ -57,11 +57,10 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     /** For tests: lists instances and zones from [endpoint] instead of Google. */
-    internal constructor(credentials: GoogleCredentials, projectId: String, endpoint: String, fetchInstancesTimeoutMs: Long) {
+    internal constructor(credentials: GoogleCredentials, projectId: String, endpoint: String) {
         myCredentials = credentials
         myProjectId = projectId
         myEndpoint = endpoint
-        myFetchInstancesTimeoutMs = fetchInstancesTimeoutMs
     }
 
     override fun close() {
@@ -576,13 +575,16 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     /**
      * Lists all instances, with one deadline for all pages, so that a request that never completes
      * cannot block TeamCity server startup (TW-83415). The SDK's own timeouts don't cover that.
+     * The deadline comes from [LIST_INSTANCES_TIMEOUT_PROPERTY] on each call, so a changed value applies
+     * to running profiles without recreating them.
      * Failures are reported as [CheckedCloudException], which callers handle and retry later.
      */
     private fun listInstances(): List<Instance> {
+        val timeoutMillis = TeamCityProperties.getIntervalMilliseconds(LIST_INSTANCES_TIMEOUT_PROPERTY, DEFAULT_LIST_INSTANCES_TIMEOUT_MILLIS)
         val instances = try {
             val client = instanceClient
             val listed = runBlocking {
-                withTimeoutOrNull(myFetchInstancesTimeoutMs) {
+                withTimeoutOrNull(timeoutMillis) {
                     val result = mutableListOf<Instance>()
                     var page = client.aggregatedListInstancesPagedCallable()
                             .futureCall(AggregatedListInstancesHttpRequest.newBuilder()
@@ -615,7 +617,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
             if (e is InterruptedException) Thread.currentThread().interrupt()
             throw CheckedCloudException("Failed to list instances in Google Cloud: ${e.message}", e)
         }
-        return instances ?: throw CheckedCloudException("Listing instances in Google Cloud took more than ${myFetchInstancesTimeoutMs / 1000} seconds")
+        return instances ?: throw CheckedCloudException("Listing instances in Google Cloud took more than ${timeoutMillis / 1000} seconds")
     }
 
     private fun generalDescriptionFromError(err: Errors?): String {
@@ -724,6 +726,13 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
     companion object {
         private val LOG = Logger.getInstance(GoogleApiConnectorImpl::class.java.name)
+
+        /**
+         * Internal property with the deadline for listing all instances of a project, see [listInstances].
+         * Accepts the `.seconds` and `.minutes` suffixes that [TeamCityProperties.getIntervalMilliseconds] supports.
+         */
+        internal const val LIST_INSTANCES_TIMEOUT_PROPERTY = "teamcity.clouds.google.listInstances.timeout"
+        private const val DEFAULT_LIST_INSTANCES_TIMEOUT_MILLIS = 120_000L
 
         val REQUIRED_PERMISSIONS = listOf(
                 "compute.images.list",
