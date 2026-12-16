@@ -32,7 +32,7 @@ class GoogleResourceHandlerTest {
         server.start()
         try {
             val credentials = GoogleCredentials.create(AccessToken("token", Date(Long.MAX_VALUE)))
-            GoogleApiConnectorImpl(credentials, "test-project", "http://127.0.0.1:${server.address.port}/", 5_000).use { connector ->
+            GoogleApiConnectorImpl(credentials, "test-project", "http://127.0.0.1:${server.address.port}/").use { connector ->
                 val existingThreads = gaxThreads()
                 var lookupThreads = emptySet<Thread>()
                 val response = Element("zones")

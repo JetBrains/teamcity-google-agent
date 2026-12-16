@@ -83,8 +83,7 @@ public abstract class AbstractCloudClient<G extends AbstractCloudInstance<T>, T 
   }
 
   public void populateImagesData(@NotNull final Collection<D> imageDetails, final long initialDelayMs, final long delayMs) {
-    for (D details : imageDetails) {
-      T image = checkAndCreateImage(details);
+    for (T image : createImages(imageDetails)) {
       myImageMap.put(image.getName(), image);
     }
     final UpdateInstancesTask<G, T, ?> updateInstancesTask = createUpdateInstancesTask();
@@ -104,7 +103,11 @@ public abstract class AbstractCloudClient<G extends AbstractCloudInstance<T>, T 
     });
   }
 
-  protected abstract T checkAndCreateImage(@NotNull final D imageDetails);
+  /**
+   * Creates all images of the client at once, so that they can share the calls to the cloud API.
+   */
+  @NotNull
+  protected abstract Collection<T> createImages(@NotNull final Collection<D> imageDetails);
 
   @NotNull
   protected abstract UpdateInstancesTask<G, T, ?> createUpdateInstancesTask();

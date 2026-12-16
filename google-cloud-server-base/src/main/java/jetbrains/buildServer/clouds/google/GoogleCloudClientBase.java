@@ -19,6 +19,10 @@ import jetbrains.buildServer.version.ServerVersionHolder;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -29,10 +33,6 @@ public abstract class GoogleCloudClientBase<G extends AbstractCloudInstance<T>, 
 
   private static final Logger LOG = Logger.getInstance(GoogleCloudClientBase.class.getName());
   private final GoogleCloudImagesHolder myImagesHolder;
-  // Every image of a profile lists the same instances, so once that fails while the client is created,
-  // the remaining images reuse the error instead of making TeamCity wait again (TW-83415).
-  // The update task retries all of them right after.
-  private CheckedCloudException myFetchInstancesError;
 
   public GoogleCloudClientBase(@NotNull final CloudClientParameters params,
                                @NotNull final CloudApiConnector<T, G> apiConnector,
@@ -88,35 +88,54 @@ public abstract class GoogleCloudClientBase<G extends AbstractCloudInstance<T>, 
     return instanceName;
   }
 
+  @NotNull
   @Override
-  protected T checkAndCreateImage(@NotNull D imageDetails) {
+  protected Collection<T> createImages(@NotNull Collection<D> imageDetails) {
     final String profileId = StringUtil.emptyIfNull(myParameters.getParameter("profileId"));
-    final String sourceId = imageDetails.getSourceId();
-    final T cloudImage = createImage(imageDetails);
-
-    // Try to find existing images
-    final T image = (T) myImagesHolder.findImage(profileId, sourceId);
-    if (image != null) {
-      for (G instance : image.getInstances()) {
-        cloudImage.addInstance(instance);
+    final List<T> images = new ArrayList<>(imageDetails.size());
+    final List<T> uncachedImages = new ArrayList<>();
+    for (D details : imageDetails) {
+      final T cloudImage = createImage(details);
+      final T cachedImage = (T) myImagesHolder.findImage(profileId, details.getSourceId());
+      if (cachedImage != null) {
+        for (G instance : cachedImage.getInstances()) {
+          cloudImage.addInstance(instance);
+        }
+      } else {
+        uncachedImages.add(cloudImage);
       }
-    } else if (myFetchInstancesError != null) {
-      cloudImage.updateErrors(TypedCloudErrorInfo.fromException(myFetchInstancesError));
-    } else {
-      try {
-        final Map<String, AbstractInstance> realInstances = myApiConnector.fetchInstances(cloudImage);
-        cloudImage.detectNewInstances(realInstances);
-      } catch (CheckedCloudException e) {
-        myFetchInstancesError = e;
-        final String message = String.format("Failed to get instances for image %s: %s", sourceId, e.getMessage());
-        LOG.warnAndDebugDetails(message, e);
-        cloudImage.updateErrors(TypedCloudErrorInfo.fromException(e));
-      }
+      images.add(cloudImage);
     }
 
-    myImagesHolder.addImage(profileId, cloudImage);
+    if (!uncachedImages.isEmpty()) {
+      detectInstances(uncachedImages);
+    }
 
-    return cloudImage;
+    for (T image : images) {
+      myImagesHolder.addImage(profileId, image);
+    }
+    return images;
+  }
+
+  /**
+   * Every image of a profile lists the same instances, so the images share one listing, and one wait for it
+   * when the cloud doesn't respond, instead of making TeamCity wait for each of them (TW-83415).
+   * After a failure, the update task retries all of them right away.
+   */
+  private void detectInstances(@NotNull List<T> images) {
+    try {
+      final Map<T, Map<String, AbstractInstance>> realInstances = myApiConnector.fetchInstances(images);
+      for (T image : images) {
+        final Map<String, AbstractInstance> imageInstances = realInstances.get(image);
+        image.detectNewInstances(imageInstances != null ? imageInstances : Collections.<String, AbstractInstance>emptyMap());
+      }
+    } catch (CheckedCloudException e) {
+      LOG.warnAndDebugDetails("Failed to get instances for profile " + myParameters.getProfileDescription() + ": " + e.getMessage(), e);
+      final TypedCloudErrorInfo error = TypedCloudErrorInfo.fromException(e);
+      for (T image : images) {
+        image.updateErrors(error);
+      }
+    }
   }
 
   protected abstract T createImage(@NotNull D imageDetails);
