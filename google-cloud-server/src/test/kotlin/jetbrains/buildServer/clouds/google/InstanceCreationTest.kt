@@ -64,6 +64,21 @@ class InstanceCreationTest {
         assertEndsWith(networkInterface.get("network")?.asString, "projects/$PROJECT/global/networks/unlisted")
     }
 
+    @Test(timeOut = 30_000)
+    fun bootsFromTheImageFamily() {
+        val instance = createInstance(details(GoogleCloudImageType.ImageFamily))
+
+        assertEndsWith(sourceImage(instance), "projects/$PROJECT/global/images/family/family")
+    }
+
+    @Test(timeOut = 30_000)
+    fun bootsFromTheImageWhenTheImageTypeIsNotSaved() {
+        // Images saved without a type are started as images, see GoogleCloudImageDetails.type.
+        val instance = createInstance(details(imageType = null))
+
+        assertEndsWith(sourceImage(instance), "projects/$PROJECT/global/images/image")
+    }
+
     private fun createInstance(details: GoogleCloudImageDetails): JsonObject {
         val image = GoogleCloudImage(details, connector, object : IdProvider {
             override val nextId = 1
@@ -83,6 +98,12 @@ class InstanceCreationTest {
         val interfaces = instance.getAsJsonArray("networkInterfaces")
         assertEquals(interfaces.size(), 1)
         return interfaces[0].asJsonObject
+    }
+
+    private fun sourceImage(instance: JsonObject): String? {
+        val disks = instance.getAsJsonArray("disks")
+        assertEquals(disks.size(), 1)
+        return disks[0].asJsonObject.getAsJsonObject("initializeParams")?.get("sourceImage")?.asString
     }
 
     private fun assertEndsWith(actual: String?, suffix: String) {

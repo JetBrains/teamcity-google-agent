@@ -133,14 +133,14 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
 
         val instanceBootImageProject = if (details.sourceProject.isNullOrBlank()) myProjectId else details.sourceProject
 
-        @Suppress("IMPLICIT_CAST_TO_ANY")
-        val instanceBootImage = when(details.imageType) {
+        // The type that chose the image handler: an image saved without a type is an image.
+        val instanceBootImage = when (details.type) {
             GoogleCloudImageType.Image -> ProjectGlobalImageName.format(details.sourceImage, instanceBootImageProject)
             GoogleCloudImageType.ImageFamily -> ProjectGlobalImageFamilyName.format(details.sourceImageFamily, instanceBootImageProject)
-            else -> LOG.warn("Invalid imageType: ${details.imageType}")
+            GoogleCloudImageType.Template -> throw CloudException("Instances from an instance template are not created from an image")
         }
 
-        LOG.info("Creating instance from ${details.imageType}, using source: $instanceBootImage")
+        LOG.info("Creating instance from ${details.type}, using source: $instanceBootImage")
 
         val networkId = details.network ?: "default"
         val network = findNetwork(networkId)
@@ -172,7 +172,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                 .setMachineType(ProjectZoneMachineTypeName.format(machineType, myProjectId, zone))
                 .addDisks(AttachedDisk.newBuilder()
                         .setInitializeParams(AttachedDiskInitializeParams.newBuilder()
-                                .setSourceImage(instanceBootImage as String?)
+                                .setSourceImage(instanceBootImage)
                                 .apply {
                                     if (!details.diskType.isNullOrBlank()) {
                                         diskType = ProjectZoneDiskTypeName.format(details.diskType, myProjectId, zone)
