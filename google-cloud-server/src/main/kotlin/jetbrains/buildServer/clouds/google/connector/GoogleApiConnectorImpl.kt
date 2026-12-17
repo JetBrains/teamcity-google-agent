@@ -56,7 +56,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         myProjectId = ServiceOptions.getDefaultProjectId()
     }
 
-    /** For tests: lists instances and zones from [endpoint] instead of Google. */
+    /** For tests: calls the instance, zone, network and project APIs at [endpoint] instead of Google. */
     internal constructor(credentials: GoogleCredentials, projectId: String, endpoint: String) {
         myCredentials = credentials
         myProjectId = projectId
@@ -147,7 +147,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         val networkName = network?.selfLink ?: ProjectGlobalNetworkName.format(networkId, myProjectId)
 
         val networkInterface = NetworkInterface.newBuilder()
-            .setName(networkName)
+            .setNetwork(networkName)
             .apply {
                 if (details.subnetManually && !details.subnetInput.isNullOrBlank()) {
                     subnetwork = parseSubnetFromURL(details.subnetInput)
@@ -656,6 +656,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val projectClient: ProjectClient by lazyClient {
         ProjectClient.create(ProjectSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { ProjectSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
@@ -694,6 +695,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val networkClient: NetworkClient by lazyClient {
         NetworkClient.create(NetworkSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { NetworkSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
