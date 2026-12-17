@@ -29,6 +29,22 @@ dependencies {
     testImplementation "org.testng:testng:$testng_version"
 }
 
+// The Compute API is only served over HTTP/JSON, but google-cloud-compute also brings
+// the gRPC transport, which the plugin doesn't use and which is most of its size.
+// Over HTTP/JSON, gax and OpenCensus still use io.grpc.Context, which is in grpc-api.
+[configurations.runtimeClasspath, configurations.testRuntimeClasspath].each { configuration ->
+    ['grpc-alts', 'grpc-auth', 'grpc-core', 'grpc-googleapis', 'grpc-inprocess', 'grpc-netty-shaded',
+     'grpc-protobuf', 'grpc-protobuf-lite', 'grpc-services', 'grpc-stub', 'grpc-util', 'grpc-xds'].each {
+        configuration.exclude group: 'io.grpc', module: it
+    }
+    configuration.exclude group: 'com.google.api', module: 'gax-grpc'
+    configuration.exclude group: 'org.conscrypt'
+    configuration.exclude group: 'dev.cel'
+    configuration.exclude group: 'com.google.re2j'
+    configuration.exclude group: 'io.perfmark'
+    configuration.exclude group: 'com.google.android', module: 'annotations'
+}
+
 serverPlugin.version = null
 serverPlugin.baseName = 'cloud-google'
 

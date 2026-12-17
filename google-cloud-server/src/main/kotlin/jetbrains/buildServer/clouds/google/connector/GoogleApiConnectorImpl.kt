@@ -56,7 +56,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         myProjectId = ServiceOptions.getDefaultProjectId()
     }
 
-    /** For tests: calls the instance, zone, network and project APIs at [endpoint] instead of Google. */
+    /** For tests: calls the Compute and Resource Manager APIs at [endpoint] instead of Google. */
     internal constructor(credentials: GoogleCredentials, projectId: String, endpoint: String) {
         myCredentials = credentials
         myProjectId = projectId
@@ -81,6 +81,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     override fun test() {
         val resourceManager = ResourceManagerOptions.newBuilder()
                 .setCredentials(myCredentials)
+                .apply { myEndpoint?.let { setHost(it) } }
                 .build()
                 .service
 
@@ -656,6 +657,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val operationsClient: ZoneOperationsClient by lazyClient {
         ZoneOperationsClient.create(ZoneOperationsSettings.newBuilder()
             .setCredentialsProvider(getCredentialsProvider { ZonesSettings.getDefaultServiceScopes() })
+            .apply { myEndpoint?.let { endpoint = it } }
             .build())
     }
 
@@ -682,6 +684,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val imageClient: ImagesClient by lazyClient {
         ImagesClient.create(ImagesSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { ImagesSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
@@ -695,6 +698,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val machineTypeClient: MachineTypesClient by lazyClient {
         MachineTypesClient.create(MachineTypesSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { MachineTypesSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
@@ -708,18 +712,21 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val subNetworkClient: SubnetworksClient by lazyClient {
         SubnetworksClient.create(SubnetworksSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { SubnetworksSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
     private val diskTypeClient: DiskTypesClient by lazyClient {
         DiskTypesClient.create(DiskTypesSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { DiskTypesSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
     private val instanceTemplateClient: InstanceTemplatesClient by lazyClient {
         InstanceTemplatesClient.create(InstanceTemplatesSettings.newBuilder()
                 .setCredentialsProvider(getCredentialsProvider { InstanceTemplatesSettings.getDefaultServiceScopes() })
+                .apply { myEndpoint?.let { endpoint = it } }
                 .build())
     }
 
