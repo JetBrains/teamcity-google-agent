@@ -6,7 +6,7 @@ import com.google.cloud.compute.v1.Instance
 import jetbrains.buildServer.clouds.InstanceStatus
 import jetbrains.buildServer.clouds.base.connector.AbstractInstance
 import jetbrains.buildServer.clouds.google.GoogleConstants
-import java.text.SimpleDateFormat
+import java.time.OffsetDateTime
 import java.util.*
 
 /**
@@ -32,7 +32,8 @@ class GoogleInstance internal constructor(private val instance: Instance, zone: 
     }
 
     override fun getStartDate(): Date? {
-        return DATE_FORMAT.parse(instance.creationTimestamp)
+        val creationTimestamp = instance.creationTimestamp ?: return null
+        return Date.from(OffsetDateTime.parse(creationTimestamp).toInstant())
     }
 
     override fun getIpAddress(): String? {
@@ -57,7 +58,6 @@ class GoogleInstance internal constructor(private val instance: Instance, zone: 
 
     companion object {
         private var STATES = TreeMap<String, InstanceStatus>(String.CASE_INSENSITIVE_ORDER)
-        private val DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX")
 
         init {
             STATES["PROVISIONING"] = InstanceStatus.SCHEDULED_TO_START
