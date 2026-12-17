@@ -1,7 +1,5 @@
 package jetbrains.buildServer.clouds.google
 
-import com.google.auth.oauth2.AccessToken
-import com.google.auth.oauth2.GoogleCredentials
 import com.sun.net.httpserver.HttpServer
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnector
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnectorImpl
@@ -11,7 +9,6 @@ import org.jdom.Element
 import org.testng.Assert.*
 import org.testng.annotations.Test
 import java.net.InetSocketAddress
-import java.util.Date
 
 class GoogleResourceHandlerTest {
     @Test(timeOut = 15_000)
@@ -31,8 +28,7 @@ class GoogleResourceHandlerTest {
         }
         server.start()
         try {
-            val credentials = GoogleCredentials.create(AccessToken("token", Date(Long.MAX_VALUE)))
-            GoogleApiConnectorImpl(credentials, "test-project", "http://127.0.0.1:${server.address.port}/").use { connector ->
+            GoogleApiConnectorImpl("test-project", "http://127.0.0.1:${server.address.port}/").use { connector ->
                 val existingThreads = gaxThreads()
                 var lookupThreads = emptySet<Thread>()
                 val response = Element("zones")

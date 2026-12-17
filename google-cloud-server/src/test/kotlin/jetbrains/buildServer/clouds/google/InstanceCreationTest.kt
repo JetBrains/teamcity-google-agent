@@ -1,7 +1,5 @@
 package jetbrains.buildServer.clouds.google
 
-import com.google.auth.oauth2.AccessToken
-import com.google.auth.oauth2.GoogleCredentials
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.sun.net.httpserver.HttpExchange
@@ -35,9 +33,7 @@ class InstanceCreationTest {
         server.createContext("/") { respond(it) }
         server.start()
 
-        connector = GoogleApiConnectorImpl(
-                GoogleCredentials.create(AccessToken("token", Date(Long.MAX_VALUE))),
-                PROJECT, "http://127.0.0.1:${server.address.port}/")
+        connector = GoogleApiConnectorImpl(PROJECT, "http://127.0.0.1:${server.address.port}/")
         connector.setServerId("server-id")
         connector.setProfileId("profile-id")
     }

@@ -1,7 +1,6 @@
 package jetbrains.buildServer.clouds.google
 
-import com.google.auth.oauth2.AccessToken
-import com.google.auth.oauth2.GoogleCredentials
+import com.google.gson.JsonObject
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import jetbrains.buildServer.clouds.CloudException
@@ -15,6 +14,7 @@ import org.testng.annotations.AfterMethod
 import org.testng.annotations.BeforeMethod
 import org.testng.annotations.Test
 import java.net.InetSocketAddress
+import java.security.KeyPairGenerator
 import java.util.*
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
@@ -22,25 +22,31 @@ import java.util.concurrent.Executors
 
 /**
  * Every Google API that the connector calls works with the libraries that the plugin bundles,
- * which leave out the gRPC transport of the Google Cloud libraries.
+ * which leave out the gRPC transport of the Google Cloud libraries, and can be pointed at another
+ * endpoint, such as an emulator, which gets no credentials.
  */
 class GoogleApiCallsTest {
 
     private lateinit var server: HttpServer
     private lateinit var connector: GoogleApiConnectorImpl
     private val requests = CopyOnWriteArrayList<String>()
+    private val authorizations = CopyOnWriteArrayList<String>()
+    @Volatile
+    private var hostLookupNotFound = false
+
+    private val endpoint get() = "http://127.0.0.1:${server.address.port}/"
 
     @BeforeMethod
     fun setUp() {
         requests.clear()
+        authorizations.clear()
+        hostLookupNotFound = false
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.executor = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
         server.createContext("/") { respond(it) }
         server.start()
 
-        connector = GoogleApiConnectorImpl(
-                GoogleCredentials.create(AccessToken("token", Date(Long.MAX_VALUE))),
-                PROJECT, "http://127.0.0.1:${server.address.port}/")
+        connector = GoogleApiConnectorImpl(PROJECT, endpoint)
         connector.setServerId("server-id")
         connector.setProfileId("profile-id")
     }
@@ -107,6 +113,32 @@ class GoogleApiCallsTest {
             assertTrue(requests.any { it.substringBefore(' ') == expected.substringBefore(' ') && it.endsWith(expected.substringAfter(' ')) },
                     "no request $expected in $requests")
         }
+        assertEquals(authorizations, emptyList<String>(), "credentials sent to the endpoint")
+    }
+
+    @Test(timeOut = 30_000)
+    fun endpointPropertyPointsTheApisElsewhereWithoutCredentials() {
+        System.setProperty(GoogleApiConnectorImpl.ENDPOINT_PROPERTY, endpoint)
+        try {
+            // A connector as the plugin creates it, from a key whose tokens would also come from the stub.
+            GoogleApiConnectorImpl(serviceAccountKey(tokenUri = "${endpoint}token")).use { connector ->
+                assertEquals(runBlocking { connector.getZones() }.keys, setOf("test-zone"))
+            }
+        } finally {
+            System.clearProperty(GoogleApiConnectorImpl.ENDPOINT_PROPERTY)
+        }
+
+        assertEquals(requests, listOf("GET /compute/v1/projects/$PROJECT/zones"))
+        assertEquals(authorizations, emptyList<String>(), "credentials sent to the endpoint")
+    }
+
+    @Test(timeOut = 30_000)
+    fun missingSharedVpcHostProjectIsNone() {
+        // Emulators answer the host project lookup with a 404, not with an empty project like Google.
+        hostLookupNotFound = true
+
+        assertEquals(runBlocking { connector.getNetworks() }.keys, setOf("default"))
+        assertTrue(requests.any { it.endsWith("/getXpnHost") }, "no host project lookup in $requests")
     }
 
     private fun respond(exchange: HttpExchange) {
@@ -114,11 +146,16 @@ class GoogleApiCallsTest {
             val method = exchange.requestMethod
             val path = exchange.requestURI.path
             requests.add("$method $path")
+            exchange.requestHeaders.getFirst("Authorization")?.let { authorizations.add(it) }
             when {
                 path.endsWith(":testIamPermissions") -> send(exchange, "{}")
+                path.endsWith("/getXpnHost") && hostLookupNotFound ->
+                    send(exchange, """{"error": {"code": 404, "message": "No Shared VPC host"}}""", 404)
                 method == "POST" || method == "DELETE" -> send(exchange, OPERATION)
                 path.contains("/operations/") -> send(exchange, OPERATION)
                 path.endsWith("/instanceTemplates/template") -> send(exchange, """{"name": "template", "properties": {}}""")
+                path.endsWith("/global/networks") -> send(exchange, """{"items": [{"name": "default", "selfLink": "projects/$PROJECT/global/networks/default"}]}""")
+                path.endsWith("/zones") -> send(exchange, """{"items": [{"name": "test-zone", "region": "regions/test-region"}]}""")
                 else -> send(exchange, "{}")
             }
         } finally {
@@ -126,11 +163,27 @@ class GoogleApiCallsTest {
         }
     }
 
-    private fun send(exchange: HttpExchange, json: String) {
+    private fun send(exchange: HttpExchange, json: String, status: Int = 200) {
         val bytes = json.toByteArray()
         exchange.responseHeaders.add("Content-Type", "application/json")
-        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.write(bytes)
+    }
+
+    private fun serviceAccountKey(tokenUri: String): String {
+        val privateKey = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair().private
+        val pem = "-----BEGIN PRIVATE KEY-----\n" +
+                Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(privateKey.encoded) +
+                "\n-----END PRIVATE KEY-----\n"
+        return JsonObject().apply {
+            addProperty("type", "service_account")
+            addProperty("project_id", PROJECT)
+            addProperty("private_key_id", "key-id")
+            addProperty("private_key", pem)
+            addProperty("client_email", "agent@$PROJECT.iam.gserviceaccount.com")
+            addProperty("client_id", "1")
+            addProperty("token_uri", tokenUri)
+        }.toString()
     }
 
     private fun image(type: GoogleCloudImageType) = GoogleCloudImage(GoogleCloudImageDetails(

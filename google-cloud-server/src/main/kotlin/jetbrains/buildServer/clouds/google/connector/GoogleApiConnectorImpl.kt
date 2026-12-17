@@ -6,9 +6,12 @@ import com.google.api.client.googleapis.util.Utils
 import com.google.api.client.json.GenericJson
 import com.google.api.gax.core.CredentialsProvider
 import com.google.api.gax.core.FixedCredentialsProvider
+import com.google.api.gax.core.NoCredentialsProvider
+import com.google.api.gax.rpc.NotFoundException
 import com.google.api.gax.rpc.PermissionDeniedException
 import com.google.api.gax.rpc.StatusCode
 import com.google.auth.oauth2.GoogleCredentials
+import com.google.cloud.NoCredentials
 import com.google.cloud.ServiceOptions
 import com.google.cloud.compute.v1.*
 import com.google.cloud.resourcemanager.ResourceManagerOptions
@@ -32,7 +35,8 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private val myCredentials: GoogleCredentials
     private var myProjectId: String? = null
     private var myAccessKey: String? = null
-    private var myEndpoint: String? = null
+    // Another endpoint for all Google APIs, such as an emulator, which gets no credentials.
+    private var myEndpoint: String? = endpointFromProperty()
     private val myClients = mutableListOf<AutoCloseable>()
     private var myClosed = false
 
@@ -56,9 +60,9 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         myProjectId = ServiceOptions.getDefaultProjectId()
     }
 
-    /** For tests: calls the Compute and Resource Manager APIs at [endpoint] instead of Google. */
-    internal constructor(credentials: GoogleCredentials, projectId: String, endpoint: String) {
-        myCredentials = credentials
+    /** For tests: calls the Compute and Resource Manager APIs at [endpoint], like [ENDPOINT_PROPERTY]. */
+    internal constructor(projectId: String, endpoint: String) {
+        myCredentials = GoogleCredentials.newBuilder().build() // not used with an endpoint
         myProjectId = projectId
         myEndpoint = endpoint
     }
@@ -79,9 +83,12 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     override fun test() {
+        val endpoint = myEndpoint
         val resourceManager = ResourceManagerOptions.newBuilder()
-                .setCredentials(myCredentials)
-                .apply { myEndpoint?.let { setHost(it) } }
+                .apply {
+                    if (endpoint == null) setCredentials(myCredentials)
+                    else setHost(endpoint).setCredentials(NoCredentials.getInstance())
+                }
                 .build()
                 .service
 
@@ -446,11 +453,16 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     private suspend fun getVpcHostProjects(): Project? {
-        return projectClient.getXpnHostCallable().futureCall(
-            GetXpnHostProjectRequest.newBuilder()
-                .setProject(myProjectId)
-                .build()
-        ).await()
+        return try {
+            projectClient.getXpnHostCallable().futureCall(
+                GetXpnHostProjectRequest.newBuilder()
+                    .setProject(myProjectId)
+                    .build()
+            ).await()
+        } catch (e: NotFoundException) {
+            // Google answers with an empty project when there is no Shared VPC host, emulators with a 404.
+            null
+        }
     }
 
     override suspend fun getNetworks() = coroutineScope {
@@ -731,6 +743,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     }
 
     private fun getCredentialsProvider(getScopes: () -> List<String>): CredentialsProvider {
+        if (myEndpoint != null) return NoCredentialsProvider.create()
         val credentials = if (myCredentials.createScopedRequired()) {
             myCredentials.createScoped(getScopes())
         } else {
@@ -748,6 +761,26 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
          */
         internal const val LIST_INSTANCES_TIMEOUT_PROPERTY = "teamcity.clouds.google.listInstances.timeout"
         private const val DEFAULT_LIST_INSTANCES_TIMEOUT_MILLIS = 120_000L
+
+        /**
+         * Internal property, not documented on purpose, with another endpoint for all Google APIs,
+         * such as an emulator to test the plugin against. The endpoint gets no credentials.
+         */
+        internal const val ENDPOINT_PROPERTY = "teamcity.google.api.endpoint"
+
+        @Volatile
+        private var myLoggedEndpoint: String? = null
+
+        private fun endpointFromProperty(): String? {
+            val endpoint = TeamCityProperties.getPropertyOrNull(ENDPOINT_PROPERTY)?.trim()?.ifEmpty { null }
+            // Connectors are created for every settings page request, so only log a change.
+            if (endpoint != null && endpoint != myLoggedEndpoint) {
+                LOG.warn("Google Cloud APIs are called at $endpoint without credentials instead of Google, " +
+                        "because the $ENDPOINT_PROPERTY internal property is set")
+            }
+            myLoggedEndpoint = endpoint
+            return endpoint
+        }
 
         val REQUIRED_PERMISSIONS = listOf(
                 "compute.images.list",

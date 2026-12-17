@@ -1,7 +1,5 @@
 package jetbrains.buildServer.clouds.google
 
-import com.google.auth.oauth2.AccessToken
-import com.google.auth.oauth2.GoogleCredentials
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import jetbrains.buildServer.clouds.CloudClientParameters
@@ -49,9 +47,7 @@ class InstanceListingTimeoutTest {
         server.start()
 
         System.setProperty(GoogleApiConnectorImpl.LIST_INSTANCES_TIMEOUT_PROPERTY, TIMEOUT_MS.toString())
-        connector = GoogleApiConnectorImpl(
-                GoogleCredentials.create(AccessToken("token", Date(Long.MAX_VALUE))),
-                PROJECT, "http://127.0.0.1:${server.address.port}/")
+        connector = GoogleApiConnectorImpl(PROJECT, "http://127.0.0.1:${server.address.port}/")
         connector.setServerId(SERVER_ID)
         connector.setProfileId(PROFILE_ID)
         // Creates the SDK client, so that its startup cost doesn't count against the deadlines below.
