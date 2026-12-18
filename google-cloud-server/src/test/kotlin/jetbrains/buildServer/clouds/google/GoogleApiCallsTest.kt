@@ -33,6 +33,8 @@ class GoogleApiCallsTest {
     private val authorizations = CopyOnWriteArrayList<String>()
     @Volatile
     private var hostLookupNotFound = false
+    @Volatile
+    private var hostLookupEmpty = false
 
     private val endpoint get() = "http://127.0.0.1:${server.address.port}/"
 
@@ -41,6 +43,7 @@ class GoogleApiCallsTest {
         requests.clear()
         authorizations.clear()
         hostLookupNotFound = false
+        hostLookupEmpty = false
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.executor = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
         server.createContext("/") { respond(it) }
@@ -141,6 +144,14 @@ class GoogleApiCallsTest {
         assertTrue(requests.any { it.endsWith("/getXpnHost") }, "no host project lookup in $requests")
     }
 
+    @Test(timeOut = 30_000)
+    fun emptySharedVpcHostProjectAnswerIsNone() {
+        hostLookupEmpty = true
+
+        assertEquals(runBlocking { connector.getNetworks() }.keys, setOf("default"))
+        assertTrue(requests.any { it.endsWith("/getXpnHost") }, "no host project lookup in $requests")
+    }
+
     private fun respond(exchange: HttpExchange) {
         try {
             val method = exchange.requestMethod
@@ -151,6 +162,7 @@ class GoogleApiCallsTest {
                 path.endsWith(":testIamPermissions") -> send(exchange, "{}")
                 path.endsWith("/getXpnHost") && hostLookupNotFound ->
                     send(exchange, """{"error": {"code": 404, "message": "No Shared VPC host"}}""", 404)
+                path.endsWith("/getXpnHost") && hostLookupEmpty -> exchange.sendResponseHeaders(204, -1)
                 method == "POST" || method == "DELETE" -> send(exchange, OPERATION)
                 path.contains("/operations/") -> send(exchange, OPERATION)
                 path.endsWith("/instanceTemplates/template") -> send(exchange, """{"name": "template", "properties": {}}""")
