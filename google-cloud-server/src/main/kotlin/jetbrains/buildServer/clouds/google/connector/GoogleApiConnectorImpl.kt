@@ -7,6 +7,9 @@ import com.google.api.client.json.GenericJson
 import com.google.api.gax.core.CredentialsProvider
 import com.google.api.gax.core.FixedCredentialsProvider
 import com.google.api.gax.core.NoCredentialsProvider
+import com.google.api.gax.httpjson.RestSerializationException
+import com.google.api.gax.rpc.ApiException
+import com.google.api.gax.rpc.CancelledException
 import com.google.api.gax.rpc.NotFoundException
 import com.google.api.gax.rpc.PermissionDeniedException
 import com.google.api.gax.rpc.StatusCode
@@ -459,8 +462,11 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                     .setProject(myProjectId)
                     .build()
             ).await()
-        } catch (e: NotFoundException) {
+        } catch (e: ApiException) {
             // Google answers with an empty project when there is no Shared VPC host, emulators with a 404.
+            // see: https://github.com/googleapis/google-cloud-java/issues/15641
+            val noSharedVpcHost = e is NotFoundException || (e is CancelledException && e.cause?.cause is RestSerializationException)
+            if (!noSharedVpcHost) throw e
             null
         }
     }
