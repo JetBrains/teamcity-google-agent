@@ -105,8 +105,11 @@ class GoogleApiExecutorTest {
             assertEquals(executor.callsPool.largestPoolSize, 5)
 
             System.setProperty(GoogleApiExecutor.POOL_SIZE_PROPERTY, "1")
-            assertEquals(callsAtTheSameTime(), 1)
+            runBlocking { connector.getZones() }
             assertEquals(executor.callsPool.maximumPoolSize, 1)
+            // A thread that already waits for a call can still take one while the pool shrinks, and stops after it.
+            while (executor.callsPool.poolSize > 1) Thread.sleep(20)
+            assertEquals(callsAtTheSameTime(), 1)
         }
     }
 

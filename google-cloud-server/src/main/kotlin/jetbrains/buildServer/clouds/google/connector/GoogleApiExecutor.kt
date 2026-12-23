@@ -82,8 +82,9 @@ class GoogleApiExecutor : DisposableBean {
     }
 
     /**
-     * Applies a changed [POOL_SIZE_PROPERTY]. Calls that already run keep their threads: when the pool shrinks,
-     * the extra threads stop once they are idle. When it grows, queued calls start at once.
+     * Applies a changed [POOL_SIZE_PROPERTY]. When the pool grows, queued calls start at once. When it shrinks,
+     * the extra threads stop after their current call. Until then, threads that already wait for a call can still take one,
+     * so calls that come in during the change can briefly exceed the new limit.
      */
     private fun updatePoolSize() {
         val size = readPoolSize()
