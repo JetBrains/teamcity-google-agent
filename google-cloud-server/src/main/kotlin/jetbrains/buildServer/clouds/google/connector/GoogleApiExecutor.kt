@@ -1,5 +1,6 @@
 package jetbrains.buildServer.clouds.google.connector
 
+import com.intellij.openapi.diagnostic.Logger
 import jetbrains.buildServer.serverSide.TeamCityProperties
 import jetbrains.buildServer.util.NamedDaemonThreadFactory
 import jetbrains.buildServer.util.executors.ExecutorsFactory
@@ -23,11 +24,15 @@ import java.util.concurrent.TimeUnit
  */
 class GoogleApiExecutor : DisposableBean {
 
-    private val myPoolSize = TeamCityProperties.getInteger(POOL_SIZE_PROPERTY, DEFAULT_POOL_SIZE).coerceAtLeast(1)
-
     // Not the factory's pool with a minimum and a maximum size: when calls come in at the same time,
     // it can queue one behind a call that Google doesn't answer instead of starting another thread.
-    private val myCalls = newPool(CALLS_THREAD_NAME, myPoolSize)
+    private val myCallsPool = newPool(CALLS_THREAD_NAME, readPoolSize()) as ThreadPoolExecutor
+
+    // The clients keep the executor they get, so the size is checked on each call rather than when a client is created.
+    private val myCalls = Executor { task ->
+        updatePoolSize()
+        myCallsPool.execute(task)
+    }
 
     private val myCoroutines = newPool(COROUTINES_THREAD_NAME, COROUTINES_POOL_SIZE).also {
         // A coroutine that is cancelled during an unload still has to end. Without a pool to run in,
@@ -42,8 +47,14 @@ class GoogleApiExecutor : DisposableBean {
     private val myBackground = ScheduledThreadPoolExecutor(BACKGROUND_POOL_SIZE, NamedDaemonThreadFactory(BACKGROUND_THREAD_NAME))
             .apply { removeOnCancelPolicy = true }
 
-    /** Runs the HTTP requests, each of which blocks a thread until its response ends. */
+    /**
+     * Runs the HTTP requests, each of which blocks a thread until its response ends.
+     * The number of threads follows [POOL_SIZE_PROPERTY] while the server runs.
+     */
     internal val calls: Executor get() = myCalls
+
+    /** The pool behind [calls]. */
+    internal val callsPool: ThreadPoolExecutor get() = myCallsPool
 
     /**
      * Schedules retries, and a check that each client repeats every 10 seconds. It is not the pool of the
@@ -66,9 +77,35 @@ class GoogleApiExecutor : DisposableBean {
      */
     override fun destroy() {
         myBackground.shutdown()
-        myCalls.shutdown()
+        myCallsPool.shutdown()
         myCoroutines.shutdown()
     }
+
+    /**
+     * Applies a changed [POOL_SIZE_PROPERTY]. When the pool grows, queued calls start at once. When it shrinks,
+     * the extra threads stop after their current call. Until then, threads that already wait for a call can still take one,
+     * so calls that come in during the change can briefly exceed the new limit.
+     */
+    private fun updatePoolSize() {
+        val size = readPoolSize()
+        if (size == myCallsPool.maximumPoolSize) return
+        val previous: Int
+        synchronized(myCallsPool) {
+            previous = myCallsPool.maximumPoolSize
+            if (size == previous) return
+            // The core size may never exceed the maximum size, so the order depends on the direction.
+            if (size > previous) {
+                myCallsPool.maximumPoolSize = size
+                myCallsPool.corePoolSize = size
+            } else {
+                myCallsPool.corePoolSize = size
+                myCallsPool.maximumPoolSize = size
+            }
+        }
+        LOG.info("Changed the maximum number of simultaneous Google Cloud API calls from $previous to $size")
+    }
+
+    private fun readPoolSize() = TeamCityProperties.getInteger(POOL_SIZE_PROPERTY, DEFAULT_POOL_SIZE).coerceAtLeast(1)
 
     private fun newPool(threadName: String, size: Int) = ExecutorsFactory.newFixedDaemonExecutor(threadName, size).also {
         // The factory keeps idle threads.
@@ -79,7 +116,9 @@ class GoogleApiExecutor : DisposableBean {
     }
 
     companion object {
-        /** Internal property with the maximum number of simultaneous calls. A change applies after a server restart. */
+        private val LOG = Logger.getInstance(GoogleApiExecutor::class.java.name)
+
+        /** Internal property with the maximum number of simultaneous calls. A change applies to the next call. */
         internal const val POOL_SIZE_PROPERTY = "teamcity.clouds.google.executor.poolSize"
         private const val DEFAULT_POOL_SIZE = 100
         private const val IDLE_THREAD_TIMEOUT_SECONDS = 30L
