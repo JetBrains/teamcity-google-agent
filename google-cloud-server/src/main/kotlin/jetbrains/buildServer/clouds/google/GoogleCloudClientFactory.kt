@@ -2,6 +2,7 @@
 
 package jetbrains.buildServer.clouds.google
 
+import com.intellij.openapi.diagnostic.Logger
 import jetbrains.buildServer.clouds.*
 import jetbrains.buildServer.clouds.base.AbstractCloudClientFactory
 import jetbrains.buildServer.clouds.base.errors.TypedCloudErrorInfo
@@ -12,6 +13,7 @@ import jetbrains.buildServer.serverSide.PropertiesProcessor
 import jetbrains.buildServer.serverSide.ServerPaths
 import jetbrains.buildServer.serverSide.ServerSettings
 import jetbrains.buildServer.web.openapi.PluginDescriptor
+import org.springframework.beans.factory.DisposableBean
 import java.io.File
 import java.util.*
 
@@ -24,8 +26,10 @@ class GoogleCloudClientFactory(cloudRegistrar: CloudRegistrar,
                                private val mySettings: ServerSettings,
                                private val myImagesHolder: GoogleCloudImagesHolder,
                                private val myApiExecutor: GoogleApiExecutor)
-    : AbstractCloudClientFactory<GoogleCloudImageDetails, GoogleCloudClient>(cloudRegistrar) {
+    : AbstractCloudClientFactory<GoogleCloudImageDetails, GoogleCloudClient>(cloudRegistrar), DisposableBean {
 
+    private val myOpenClients = mutableSetOf<GoogleCloudClient>()
+    private var myUnloaded = false
     private val myGoogleStorage: File = File(serverPaths.pluginDataDirectory, "googleIdx")
 
     init {
@@ -54,10 +58,38 @@ class GoogleCloudClientFactory(cloudRegistrar: CloudRegistrar,
         apiConnector.setServerId(mySettings.serverUUID)
         apiConnector.setProfileId(state.profileId)
 
-        val cloudClient = GoogleCloudClient(params, apiConnector, myImagesHolder, myGoogleStorage)
+        val cloudClient = GoogleCloudClient(params, apiConnector, myImagesHolder, myGoogleStorage) { client ->
+            synchronized(myOpenClients) { myOpenClients.remove(client) }
+        }
+        val unloaded = synchronized(myOpenClients) {
+            if (!myUnloaded) myOpenClients.add(cloudClient)
+            myUnloaded
+        }
+        if (unloaded) {
+            cloudClient.dispose()
+            throw CloudException("The Google Cloud plugin is unloaded")
+        }
         cloudClient.updateErrors(*errors)
 
         return cloudClient
+    }
+
+    /**
+     * Called when TeamCity unloads the plugin. TeamCity disposes the clients itself before that, but until it has
+     * disposed all of them, it can create one of them again, which would keep running after the unload.
+     */
+    override fun destroy() {
+        val clients = synchronized(myOpenClients) {
+            myUnloaded = true
+            myOpenClients.toList()
+        }
+        clients.forEach { client ->
+            try {
+                client.dispose()
+            } catch (e: Exception) {
+                LOG.warn("Failed to dispose a Google Cloud client", e)
+            }
+        }
     }
 
     private fun getParameter(params: CloudClientParameters, parameter: String): String {
@@ -145,6 +177,7 @@ class GoogleCloudClientFactory(cloudRegistrar: CloudRegistrar,
     }
 
     companion object {
+        private val LOG = Logger.getInstance(GoogleCloudClientFactory::class.java.name)
         private val SKIP_PARAMETERS = Arrays.asList(CloudImageParameters.SOURCE_ID_FIELD)
     }
 }
