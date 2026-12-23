@@ -14,5 +14,5 @@
     </vendor>
   </info>
   <requirements min-build="174331" />
-  <deployment use-separate-classloader="true" />
+  <deployment use-separate-classloader="true" allow-runtime-reload="true" />
 </teamcity-plugin>
