@@ -13,6 +13,9 @@ import org.testng.Assert.*
 import org.testng.annotations.AfterMethod
 import org.testng.annotations.BeforeMethod
 import org.testng.annotations.Test
+import org.springframework.beans.factory.support.DefaultListableBeanFactory
+import org.springframework.beans.factory.xml.XmlBeanDefinitionReader
+import org.springframework.core.io.ClassPathResource
 import java.net.InetSocketAddress
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -138,14 +141,31 @@ class GoogleApiExecutorTest {
         val existingThreads = Thread.getAllStackTraces().keys
         repeat(3) { connector(executor).use { callWithEveryClient(it) } }
 
-        // The threads stop shortly after their client is closed.
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        var threads = threadsOutsidePools(executor, existingThreads)
-        while (threads.count != 0 && System.nanoTime() < deadline) {
-            Thread.sleep(20)
-            threads = threadsOutsidePools(executor, existingThreads)
+        awaitNoThreadsOutsidePools(executor, existingThreads)
+    }
+
+    @Test(timeOut = 30_000)
+    fun unloadingThePluginStopsTheThreads() {
+        val existingThreads = Thread.getAllStackTraces().keys
+        // The beans of the plugin as TeamCity loads them, but only the executor is created.
+        val beans = DefaultListableBeanFactory()
+        XmlBeanDefinitionReader(beans).loadBeanDefinitions(ClassPathResource("META-INF/build-server-plugin-teamcity-cloud-google.xml"))
+        val executor = beans.getBean(GoogleApiExecutor::class.java)
+        val pools = listOf(executor.calls, executor.background).map { it as ThreadPoolExecutor }
+        try {
+            connector(executor).use { runBlocking { it.getZones() } }
+            // The repeated check of a client starts its thread only after 10 seconds.
+            executor.background.submit {}.get()
+            pools.forEach { assertTrue(it.poolSize > 0, "no threads to stop in $it") }
+
+            // Closing the Spring context of the plugin does this.
+            beans.destroySingletons()
+
+            pools.forEach { assertTrue(it.awaitTermination(5, TimeUnit.SECONDS), "still running: $it") }
+            awaitNoThreadsOutsidePools(executor, existingThreads)
+        } finally {
+            pools.forEach { it.shutdownNow() }
         }
-        assertEquals(threads.count, 0, "$threads")
     }
 
     private data class NewThreads(val count: Int, val allNames: List<String>)
@@ -156,6 +176,17 @@ class GoogleApiExecutorTest {
                 .filter { it != "stub" && it !in JVM_WIDE_THREADS }
         val pooled = listOf(executor.calls, executor.background).sumOf { (it as ThreadPoolExecutor).poolSize }
         return NewThreads(names.size - pooled, names.sorted())
+    }
+
+    private fun awaitNoThreadsOutsidePools(executor: GoogleApiExecutor, existingThreads: Set<Thread>) {
+        // The threads stop shortly after their client is closed.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        var threads = threadsOutsidePools(executor, existingThreads)
+        while (threads.count != 0 && System.nanoTime() < deadline) {
+            Thread.sleep(20)
+            threads = threadsOutsidePools(executor, existingThreads)
+        }
+        assertEquals(threads.count, 0, "$threads")
     }
 
     /** The connector creates each of its clients on the first call. */

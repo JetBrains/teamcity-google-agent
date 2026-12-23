@@ -46,7 +46,13 @@ class GoogleApiExecutor : DisposableBean {
      */
     internal val background: ScheduledExecutorService get() = myBackground
 
-    /** Calls that are already queued still complete, because their callers wait for the result. */
+    /**
+     * Called when TeamCity unloads the plugin or stops, because it closes the Spring context of the plugin.
+     * It disposes the cloud clients before that. PluginLifecycleListener.beforePluginUnloaded comes too early,
+     * while the clients still make calls.
+     *
+     * Calls that are already queued still complete, because their callers wait for the result.
+     */
     override fun destroy() {
         myBackground.shutdown()
         myCalls.shutdown()
