@@ -4,6 +4,7 @@ package jetbrains.buildServer.clouds.google.connector
 
 import com.google.api.client.googleapis.util.Utils
 import com.google.api.client.json.GenericJson
+import com.google.api.gax.core.BackgroundResource
 import com.google.api.gax.core.CredentialsProvider
 import com.google.api.gax.core.FixedCredentialsProvider
 import com.google.api.gax.core.FixedExecutorProvider
@@ -45,8 +46,11 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
     private var myAccessKey: String? = null
     // Another endpoint for all Google APIs, such as an emulator, which gets no credentials.
     private var myEndpoint: String? = endpointFromProperty()
-    private val myClients = mutableListOf<AutoCloseable>()
+    private val myClients = mutableListOf<BackgroundResource>()
     private var myClosed = false
+    private val myUpdates = SupervisorJob()
+
+    override val dispatcher: CoroutineDispatcher get() = myExecutor.coroutines
 
     constructor(executor: GoogleApiExecutor, accessKey: String) {
         myExecutor = executor
@@ -78,14 +82,19 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         myEndpoint = endpoint
     }
 
+    override fun cancelUpdates() = myUpdates.cancel()
+
     override fun close() {
+        cancelUpdates()
         val clients = synchronized(this) {
             myClosed = true
             myClients.toList().also { myClients.clear() }
         }
         clients.forEach { client ->
             try {
-                client.close()
+                // close() keeps the timeout thread of the client until the timeout of a call without an answer,
+                // which is 10 minutes by default. Nobody waits for the calls any more.
+                client.shutdownNow()
             } catch (e: Exception) {
                 LOG.warn("Failed to close Google Cloud client", e)
             }
@@ -291,12 +300,17 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
                         .build())
     }
 
-    private fun getInstanceTemplate(instance: GoogleCloudInstance): InstanceTemplate {
+    private suspend fun getInstanceTemplate(instance: GoogleCloudInstance): InstanceTemplate {
         LOG.info("getInstanceTemplate template name: ${instance.image.imageDetails.instanceTemplate}")
         LOG.info("getInstanceTemplate GCP project ID: $myProjectId")
 
         LOG.info("GCP get Instance Template: projects/$myProjectId/global/instanceTemplates/${instance.image.imageDetails.instanceTemplate}")
-        return instanceTemplateClient.get(myProjectId, instance.image.imageDetails.instanceTemplate)
+        return instanceTemplateClient.getCallable()
+                .futureCall(GetInstanceTemplateRequest.newBuilder()
+                        .setProject(myProjectId)
+                        .setInstanceTemplate(instance.image.imageDetails.instanceTemplate)
+                        .build())
+                .await()
     }
 
     private fun getMetadata(metadata: Map<String, String?>): Metadata? {
@@ -353,14 +367,14 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         Unit
     }
 
-    override fun checkImage(image: GoogleCloudImage) = runBlocking {
+    override fun checkImage(image: GoogleCloudImage) = runBlocking(myUpdates) {
         val errors = image.handler.checkImage(image)
         errors.map { TypedCloudErrorInfo.fromException(it) }.toTypedArray()
     }
 
     override fun checkInstance(instance: GoogleCloudInstance): Array<TypedCloudErrorInfo> = emptyArray()
 
-    override fun checkStartOperation(instance: GoogleCloudInstance): Array<TypedCloudErrorInfo> = runBlocking {
+    override fun checkStartOperation(instance: GoogleCloudInstance): Array<TypedCloudErrorInfo> = runBlocking(myUpdates) {
         if (instance.startOperationId == null || myProjectId == null) {
             return@runBlocking emptyArray()
         }
@@ -618,7 +632,7 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
             // Google allows 10 minutes for a call by default. A call that Google doesn't answer keeps a thread
             // of the shared pool busy, so don't let it wait longer than the caller does.
             val callContext = HttpJsonCallContext.createDefault().withTimeoutDuration(Duration.ofMillis(timeoutMillis))
-            runBlocking {
+            runBlocking(myUpdates) {
                 withTimeoutOrNull(timeoutMillis) {
                     val result = mutableListOf<Instance>()
                     var page = client.aggregatedListPagedCallable()
@@ -650,8 +664,14 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         }
     }
 
-    private fun getOperation(operationId: String, projectId: String, zone: String): Operation? {
-        return operationsClient.get(projectId, zone, operationId)
+    private suspend fun getOperation(operationId: String, projectId: String, zone: String): Operation? {
+        return operationsClient.getCallable()
+                .futureCall(GetZoneOperationRequest.newBuilder()
+                        .setProject(projectId)
+                        .setZone(zone)
+                        .setOperation(operationId)
+                        .build())
+                .await()
     }
 
     fun setServerId(serverId: String?) {
@@ -662,12 +682,12 @@ class GoogleApiConnectorImpl : GoogleApiConnector {
         myProfileId = profileId
     }
 
-    private fun <T : AutoCloseable> createClient(factory: () -> T): T = synchronized(this) {
+    private fun <T : BackgroundResource> createClient(factory: () -> T): T = synchronized(this) {
         check(!myClosed) { "Google API connector is closed" }
         factory().also { myClients.add(it) }
     }
 
-    private fun <T : AutoCloseable> lazyClient(factory: () -> T): Lazy<T> = lazy { createClient(factory) }
+    private fun <T : BackgroundResource> lazyClient(factory: () -> T): Lazy<T> = lazy { createClient(factory) }
 
     private fun <S : ClientSettings<S>, B : ClientSettings.Builder<S, B>> configure(settings: ClientSettings.Builder<S, B>) {
         myEndpoint?.let { settings.endpoint = it }

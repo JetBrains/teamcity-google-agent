@@ -13,7 +13,8 @@ import java.io.File
 class GoogleCloudClient(params: CloudClientParameters,
                         private val apiConnector: GoogleApiConnector,
                         imagesHolder: GoogleCloudImagesHolder,
-                        private val googleIdxStorage: File)
+                        private val googleIdxStorage: File,
+                        private val onDispose: (GoogleCloudClient) -> Unit = {})
     : GoogleCloudClientBase<GoogleCloudInstance, GoogleCloudImage, GoogleCloudImageDetails>(params, apiConnector, imagesHolder) {
 
     override fun createImage(imageDetails: GoogleCloudImageDetails): GoogleCloudImage {
@@ -23,12 +24,14 @@ class GoogleCloudClient(params: CloudClientParameters,
 
     override fun dispose() {
         try {
+            apiConnector.cancelUpdates()
             super.dispose()
             images.forEach { image ->
                 image.dispose()
             }
         } finally {
             apiConnector.close()
+            onDispose(this)
         }
     }
 }

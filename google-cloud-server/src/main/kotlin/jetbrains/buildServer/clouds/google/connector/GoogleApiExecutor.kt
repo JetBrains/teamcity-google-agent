@@ -3,8 +3,11 @@ package jetbrains.buildServer.clouds.google.connector
 import jetbrains.buildServer.serverSide.TeamCityProperties
 import jetbrains.buildServer.util.NamedDaemonThreadFactory
 import jetbrains.buildServer.util.executors.ExecutorsFactory
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
 import org.springframework.beans.factory.DisposableBean
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionHandler
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadPoolExecutor
@@ -24,11 +27,13 @@ class GoogleApiExecutor : DisposableBean {
 
     // Not the factory's pool with a minimum and a maximum size: when calls come in at the same time,
     // it can queue one behind a call that Google doesn't answer instead of starting another thread.
-    private val myCalls = ExecutorsFactory.newFixedDaemonExecutor(CALLS_THREAD_NAME, myPoolSize).also {
-        // The factory keeps idle threads.
+    private val myCalls = newPool(CALLS_THREAD_NAME, myPoolSize)
+
+    private val myCoroutines = newPool(COROUTINES_THREAD_NAME, COROUTINES_POOL_SIZE).also {
+        // A coroutine that is cancelled during an unload still has to end. Without a pool to run in,
+        // it would move to the threads of the coroutine library, which keep running.
         if (it is ThreadPoolExecutor) {
-            it.setKeepAliveTime(IDLE_THREAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            it.allowCoreThreadTimeOut(true)
+            it.rejectedExecutionHandler = RejectedExecutionHandler { task, _ -> task.run() }
         }
     }
 
@@ -47,8 +52,14 @@ class GoogleApiExecutor : DisposableBean {
     internal val background: ScheduledExecutorService get() = myBackground
 
     /**
+     * Runs the coroutines that start and stop instances, which must not block a thread. It replaces
+     * Dispatchers.Default, whose threads never stop and so keep an unloaded plugin in memory.
+     */
+    internal val coroutines: CoroutineDispatcher = myCoroutines.asCoroutineDispatcher()
+
+    /**
      * Called when TeamCity unloads the plugin or stops, because it closes the Spring context of the plugin.
-     * It disposes the cloud clients before that. PluginLifecycleListener.beforePluginUnloaded comes too early,
+     * The cloud clients are disposed before that. PluginLifecycleListener.beforePluginUnloaded comes too early,
      * while the clients still make calls.
      *
      * Calls that are already queued still complete, because their callers wait for the result.
@@ -56,6 +67,15 @@ class GoogleApiExecutor : DisposableBean {
     override fun destroy() {
         myBackground.shutdown()
         myCalls.shutdown()
+        myCoroutines.shutdown()
+    }
+
+    private fun newPool(threadName: String, size: Int) = ExecutorsFactory.newFixedDaemonExecutor(threadName, size).also {
+        // The factory keeps idle threads.
+        if (it is ThreadPoolExecutor) {
+            it.setKeepAliveTime(IDLE_THREAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            it.allowCoreThreadTimeOut(true)
+        }
     }
 
     companion object {
@@ -64,7 +84,9 @@ class GoogleApiExecutor : DisposableBean {
         private const val DEFAULT_POOL_SIZE = 100
         private const val IDLE_THREAD_TIMEOUT_SECONDS = 30L
         private const val BACKGROUND_POOL_SIZE = 2
+        private const val COROUTINES_POOL_SIZE = 4
         internal const val CALLS_THREAD_NAME = "Google Cloud API calls"
         private const val BACKGROUND_THREAD_NAME = "Google Cloud API background"
+        private const val COROUTINES_THREAD_NAME = "Google Cloud coroutines"
     }
 }

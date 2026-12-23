@@ -36,7 +36,7 @@ DisposableHandle, CoroutineScope {
     }
 
     override val coroutineContext: CoroutineContext
-        get() = Dispatchers.Default + job
+        get() = myApiConnector.dispatcher + job
 
     private val myImageHandlers = mapOf(
             GoogleCloudImageType.Image to GoogleImageHandler(myApiConnector),
