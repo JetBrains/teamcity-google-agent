@@ -3,6 +3,7 @@ package jetbrains.buildServer.clouds.google
 import com.sun.net.httpserver.HttpServer
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnector
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnectorImpl
+import jetbrains.buildServer.clouds.google.connector.GoogleApiExecutor
 import jetbrains.buildServer.clouds.google.web.GoogleResourceHandler
 import kotlinx.coroutines.runBlocking
 import org.jdom.Element
@@ -27,18 +28,19 @@ class GoogleResourceHandlerTest {
             exchange.responseBody.use { it.write(body) }
         }
         server.start()
+        val executor = GoogleApiExecutor()
         try {
-            GoogleApiConnectorImpl("test-project", "http://127.0.0.1:${server.address.port}/").use { connector ->
-                val existingThreads = gaxThreads()
+            GoogleApiConnectorImpl(executor, "test-project", "http://127.0.0.1:${server.address.port}/").use { connector ->
+                val existingThreads = clientThreads()
                 var lookupThreads = emptySet<Thread>()
                 val response = Element("zones")
-                val handler = object : GoogleResourceHandler() {
+                val handler = object : GoogleResourceHandler(executor) {
                     override fun createConnector(props: Map<String, String>) = connector
 
                     override suspend fun handle(connector: GoogleApiConnector, parameters: Map<String, String>): Element {
                         assertEquals(connector.getZones().keys, setOf("test-zone"))
-                        lookupThreads = gaxThreads() - existingThreads
-                        assertFalse(lookupThreads.isEmpty(), "The lookup must start GAX threads")
+                        lookupThreads = clientThreads() - existingThreads
+                        assertFalse(lookupThreads.isEmpty(), "The lookup must start a thread of its client")
                         failure?.let { throw it }
                         return response
                     }
@@ -57,9 +59,11 @@ class GoogleResourceHandlerTest {
                 }
             }
         } finally {
+            executor.destroy()
             server.stop(0)
         }
     }
 
-    private fun gaxThreads() = Thread.getAllStackTraces().keys.filter { it.name.startsWith("Gax-") }.toSet()
+    // The calls run in the shared pool, but each client still has a thread of its own that enforces their deadlines.
+    private fun clientThreads() = Thread.getAllStackTraces().keys.filter { it.name.matches(Regex("pool-\\d+-thread-\\d+")) }.toSet()
 }

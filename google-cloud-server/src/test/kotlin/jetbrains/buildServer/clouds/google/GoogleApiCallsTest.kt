@@ -7,6 +7,7 @@ import jetbrains.buildServer.clouds.CloudException
 import jetbrains.buildServer.clouds.CloudInstanceUserData
 import jetbrains.buildServer.clouds.base.connector.AbstractInstance
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnectorImpl
+import jetbrains.buildServer.clouds.google.connector.GoogleApiExecutor
 import jetbrains.buildServer.clouds.google.utils.IdProvider
 import kotlinx.coroutines.runBlocking
 import org.testng.Assert.*
@@ -28,6 +29,7 @@ import java.util.concurrent.Executors
 class GoogleApiCallsTest {
 
     private lateinit var server: HttpServer
+    private lateinit var executor: GoogleApiExecutor
     private lateinit var connector: GoogleApiConnectorImpl
     private val requests = CopyOnWriteArrayList<String>()
     private val authorizations = CopyOnWriteArrayList<String>()
@@ -49,7 +51,8 @@ class GoogleApiCallsTest {
         server.createContext("/") { respond(it) }
         server.start()
 
-        connector = GoogleApiConnectorImpl(PROJECT, endpoint)
+        executor = GoogleApiExecutor()
+        connector = GoogleApiConnectorImpl(executor, PROJECT, endpoint)
         connector.setServerId("server-id")
         connector.setProfileId("profile-id")
     }
@@ -57,6 +60,7 @@ class GoogleApiCallsTest {
     @AfterMethod
     fun tearDown() {
         connector.close()
+        executor.destroy()
         server.stop(0)
         (server.executor as ExecutorService).shutdown()
     }
@@ -124,7 +128,7 @@ class GoogleApiCallsTest {
         System.setProperty(GoogleApiConnectorImpl.ENDPOINT_PROPERTY, endpoint)
         try {
             // A connector as the plugin creates it, from a key whose tokens would also come from the stub.
-            GoogleApiConnectorImpl(serviceAccountKey(tokenUri = "${endpoint}token")).use { connector ->
+            GoogleApiConnectorImpl(executor, serviceAccountKey(tokenUri = "${endpoint}token")).use { connector ->
                 assertEquals(runBlocking { connector.getZones() }.keys, setOf("test-zone"))
             }
         } finally {

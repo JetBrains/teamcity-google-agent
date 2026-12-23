@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import jetbrains.buildServer.clouds.CloudInstanceUserData
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnectorImpl
+import jetbrains.buildServer.clouds.google.connector.GoogleApiExecutor
 import jetbrains.buildServer.clouds.google.utils.IdProvider
 import kotlinx.coroutines.runBlocking
 import org.testng.Assert.*
@@ -22,6 +23,7 @@ import java.util.concurrent.Executors
 class InstanceCreationTest {
 
     private lateinit var server: HttpServer
+    private lateinit var executor: GoogleApiExecutor
     private lateinit var connector: GoogleApiConnectorImpl
     private val inserted = CopyOnWriteArrayList<JsonObject>()
 
@@ -33,7 +35,8 @@ class InstanceCreationTest {
         server.createContext("/") { respond(it) }
         server.start()
 
-        connector = GoogleApiConnectorImpl(PROJECT, "http://127.0.0.1:${server.address.port}/")
+        executor = GoogleApiExecutor()
+        connector = GoogleApiConnectorImpl(executor, PROJECT, "http://127.0.0.1:${server.address.port}/")
         connector.setServerId("server-id")
         connector.setProfileId("profile-id")
     }
@@ -41,6 +44,7 @@ class InstanceCreationTest {
     @AfterMethod
     fun tearDown() {
         connector.close()
+        executor.destroy()
         server.stop(0)
         (server.executor as ExecutorService).shutdown()
     }

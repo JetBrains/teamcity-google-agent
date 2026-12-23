@@ -4,6 +4,7 @@
 <!DOCTYPE beans PUBLIC "-//SPRING//DTD BEAN//EN" "http://www.springframework.org/dtd/spring-beans.dtd">
 <beans default-autowire="constructor">
     <bean class="jetbrains.buildServer.clouds.google.GoogleCloudImagesHolder"/>
+    <bean class="jetbrains.buildServer.clouds.google.connector.GoogleApiExecutor"/>
     <bean class="jetbrains.buildServer.clouds.google.GoogleCloudClientFactory"/>
     <bean class="jetbrains.buildServer.clouds.google.web.SettingsController"/>
 </beans>
