@@ -1,8 +1,10 @@
 package jetbrains.buildServer.clouds.google
 
 import com.sun.net.httpserver.HttpServer
+import jetbrains.buildServer.clouds.base.connector.AbstractInstance
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnectorImpl
 import jetbrains.buildServer.clouds.google.connector.GoogleApiExecutor
+import jetbrains.buildServer.clouds.google.utils.IdProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -39,7 +41,9 @@ class GoogleApiExecutorTest {
             maxRunning.accumulateAndGet(running.incrementAndGet(), ::maxOf)
             Thread.sleep(50)
             running.decrementAndGet()
-            val body = """{"items": [{"name": "zone", "region": "regions/region"}]}""".toByteArray()
+            // The aggregated list has a map of items, and no instances are needed.
+            val body = (if (exchange.requestURI.path.contains("/aggregated/")) "{}"
+                    else """{"items": [{"name": "zone", "region": "regions/region"}]}""").toByteArray()
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
@@ -114,6 +118,75 @@ class GoogleApiExecutorTest {
         assertEquals(queue.size, 0, "tasks left after closing the connector")
     }
 
+    @Test(timeOut = 30_000)
+    fun openConnectorsKeepOneThreadPerClientOutsideThePools() = withExecutor(poolSize = 3) { executor ->
+        val existingThreads = Thread.getAllStackTraces().keys
+        val connectors = List(3) { connector(executor) }
+        try {
+            connectors.forEach { callWithEveryClient(it) }
+
+            // The Google library has a thread for the timeouts of each client, which can't be replaced.
+            val threads = threadsOutsidePools(executor, existingThreads)
+            assertTrue(threads.count <= connectors.size * CLIENTS_PER_CONNECTOR, "$threads")
+        } finally {
+            connectors.forEach { it.close() }
+        }
+    }
+
+    @Test(timeOut = 30_000)
+    fun closedConnectorsLeaveNoThreadsOutsideThePools() = withExecutor(poolSize = 3) { executor ->
+        val existingThreads = Thread.getAllStackTraces().keys
+        repeat(3) { connector(executor).use { callWithEveryClient(it) } }
+
+        // The threads stop shortly after their client is closed.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        var threads = threadsOutsidePools(executor, existingThreads)
+        while (threads.count != 0 && System.nanoTime() < deadline) {
+            Thread.sleep(20)
+            threads = threadsOutsidePools(executor, existingThreads)
+        }
+        assertEquals(threads.count, 0, "$threads")
+    }
+
+    private data class NewThreads(val count: Int, val allNames: List<String>)
+
+    /** Counts all new threads, whatever their names, except those of the shared pools and of the test itself. */
+    private fun threadsOutsidePools(executor: GoogleApiExecutor, existingThreads: Set<Thread>): NewThreads {
+        val names = (Thread.getAllStackTraces().keys - existingThreads).map { it.name }
+                .filter { it != "stub" && it !in JVM_WIDE_THREADS }
+        val pooled = listOf(executor.calls, executor.background).sumOf { (it as ThreadPoolExecutor).poolSize }
+        return NewThreads(names.size - pooled, names.sorted())
+    }
+
+    /** The connector creates each of its clients on the first call. */
+    private fun callWithEveryClient(connector: GoogleApiConnectorImpl) {
+        runBlocking {
+            connector.getImages(null)
+            connector.getTemplates()
+            connector.getZones()
+            connector.getMachineTypes("zone")
+            connector.getNetworks() // also looks up the host project
+            connector.getSubnets("region")
+            connector.getDiskTypes("zone")
+        }
+        connector.fetchInstances<AbstractInstance>(mutableListOf<GoogleCloudImage>())
+        val image = image(connector)
+        try {
+            connector.checkStartOperation(GoogleCloudInstance(image, "a-1", "zone").apply { startOperationId = "1" })
+        } finally {
+            image.dispose()
+        }
+    }
+
+    private fun image(connector: GoogleApiConnectorImpl) = GoogleCloudImage(GoogleCloudImageDetails(
+            sourceId = "a", imageType = GoogleCloudImageType.Image, sourceProject = null, sourceImage = "image",
+            sourceImageFamily = null, instanceTemplate = null, zone = "zone", network = "default", subnet = null,
+            subnetInput = null, machineType = "n1-standard-1", machineCores = null, machineMemory = null,
+            maxInstances = 1, agentPoolId = null, profileId = "profile-id", diskType = null, diskSizeGb = null,
+            metadata = null, serviceAccount = null, scopes = null), connector, object : IdProvider {
+        override val nextId = 1
+    })
+
     private fun withExecutor(poolSize: Int, test: (GoogleApiExecutor) -> Unit) {
         System.setProperty(GoogleApiExecutor.POOL_SIZE_PROPERTY, poolSize.toString())
         val executor = GoogleApiExecutor()
@@ -126,4 +199,10 @@ class GoogleApiExecutorTest {
 
     private fun connector(executor: GoogleApiExecutor) =
             GoogleApiConnectorImpl(executor, "test-project", "http://127.0.0.1:${server.address.port}/")
+
+    companion object {
+        private const val CLIENTS_PER_CONNECTOR = 10
+        // The timers for idle HTTP connections and for coroutine timeouts: one thread each, however many clients there are.
+        private val JVM_WIDE_THREADS = setOf("Keep-Alive-Timer", "kotlinx.coroutines.DefaultExecutor")
+    }
 }
