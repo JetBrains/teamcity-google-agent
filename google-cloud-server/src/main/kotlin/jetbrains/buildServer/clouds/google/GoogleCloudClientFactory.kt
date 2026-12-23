@@ -6,6 +6,7 @@ import jetbrains.buildServer.clouds.*
 import jetbrains.buildServer.clouds.base.AbstractCloudClientFactory
 import jetbrains.buildServer.clouds.base.errors.TypedCloudErrorInfo
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnectorImpl
+import jetbrains.buildServer.clouds.google.connector.GoogleApiExecutor
 import jetbrains.buildServer.serverSide.AgentDescription
 import jetbrains.buildServer.serverSide.PropertiesProcessor
 import jetbrains.buildServer.serverSide.ServerPaths
@@ -21,7 +22,8 @@ class GoogleCloudClientFactory(cloudRegistrar: CloudRegistrar,
                                serverPaths: ServerPaths,
                                private val myPluginDescriptor: PluginDescriptor,
                                private val mySettings: ServerSettings,
-                               private val myImagesHolder: GoogleCloudImagesHolder)
+                               private val myImagesHolder: GoogleCloudImagesHolder,
+                               private val myApiExecutor: GoogleApiExecutor)
     : AbstractCloudClientFactory<GoogleCloudImageDetails, GoogleCloudClient>(cloudRegistrar) {
 
     private val myGoogleStorage: File = File(serverPaths.pluginDataDirectory, "googleIdx")
@@ -44,9 +46,9 @@ class GoogleCloudClientFactory(cloudRegistrar: CloudRegistrar,
         val credentialsType = params.getParameter(GoogleConstants.CREDENTIALS_TYPE)
         val apiConnector = if (credentialsType != GoogleConstants.CREDENTIALS_ENVIRONMENT) {
             val accessKey = getParameter(params, GoogleConstants.ACCESS_KEY)
-            GoogleApiConnectorImpl(accessKey)
+            GoogleApiConnectorImpl(myApiExecutor, accessKey)
         } else {
-            GoogleApiConnectorImpl()
+            GoogleApiConnectorImpl(myApiExecutor)
         }
 
         apiConnector.setServerId(mySettings.serverUUID)

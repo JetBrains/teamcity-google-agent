@@ -3,6 +3,7 @@
 package jetbrains.buildServer.clouds.google.web
 
 import com.intellij.openapi.diagnostic.Logger
+import jetbrains.buildServer.clouds.google.connector.GoogleApiExecutor
 import jetbrains.buildServer.controllers.ActionErrors
 import jetbrains.buildServer.controllers.BaseController
 import jetbrains.buildServer.controllers.XmlResponseUtil
@@ -25,7 +26,8 @@ import javax.servlet.http.HttpServletResponse
 class SettingsController(server: SBuildServer,
                          private val myPluginDescriptor: PluginDescriptor,
                          manager: WebControllerManager,
-                         agentPoolManager: AgentPoolManager) : BaseController(server) {
+                         agentPoolManager: AgentPoolManager,
+                         apiExecutor: GoogleApiExecutor) : BaseController(server) {
 
     private val myHandlers = TreeMap<String, ResourceHandler>(String.CASE_INSENSITIVE_ORDER)
     private val myJspPath: String = myPluginDescriptor.getPluginResourcesPath("settings.jsp")
@@ -34,15 +36,15 @@ class SettingsController(server: SBuildServer,
     init {
         manager.registerController(myHtmlPath, this)
         myHandlers["agentPools"] = AgentPoolHandler(agentPoolManager)
-        myHandlers["zones"] = ZonesHandler()
-        myHandlers["networks"] = NetworksHandler()
-        myHandlers["subnets"] = SubnetsHandler()
-        myHandlers["machineTypes"] = MachineTypesHandler()
-        myHandlers["diskTypes"] = DiskTypesHandler()
-        myHandlers["images"] = ImagesHandler()
-        myHandlers["imageFamilies"] = ImageFamiliesHandler()
-        myHandlers["permissions"] = PermissionsHandler()
-        myHandlers["templates"] = TemplatesHandler()
+        myHandlers["zones"] = ZonesHandler(apiExecutor)
+        myHandlers["networks"] = NetworksHandler(apiExecutor)
+        myHandlers["subnets"] = SubnetsHandler(apiExecutor)
+        myHandlers["machineTypes"] = MachineTypesHandler(apiExecutor)
+        myHandlers["diskTypes"] = DiskTypesHandler(apiExecutor)
+        myHandlers["images"] = ImagesHandler(apiExecutor)
+        myHandlers["imageFamilies"] = ImageFamiliesHandler(apiExecutor)
+        myHandlers["permissions"] = PermissionsHandler(apiExecutor)
+        myHandlers["templates"] = TemplatesHandler(apiExecutor)
     }
 
     override fun doHandle(request: HttpServletRequest, response: HttpServletResponse): ModelAndView? {

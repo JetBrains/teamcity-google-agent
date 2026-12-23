@@ -9,6 +9,7 @@ import jetbrains.buildServer.clouds.base.errors.CheckedCloudException
 import jetbrains.buildServer.clouds.base.errors.TypedCloudErrorInfo
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnector
 import jetbrains.buildServer.clouds.google.connector.GoogleApiConnectorImpl
+import jetbrains.buildServer.clouds.google.connector.GoogleApiExecutor
 import org.testng.Assert.*
 import org.testng.annotations.AfterMethod
 import org.testng.annotations.BeforeMethod
@@ -35,6 +36,7 @@ class InstanceListingTimeoutTest {
     private var mode = Mode.OK
     private lateinit var released: CountDownLatch
     private lateinit var server: HttpServer
+    private lateinit var executor: GoogleApiExecutor
     private lateinit var connector: GoogleApiConnectorImpl
 
     @BeforeMethod
@@ -47,7 +49,8 @@ class InstanceListingTimeoutTest {
         server.start()
 
         System.setProperty(GoogleApiConnectorImpl.LIST_INSTANCES_TIMEOUT_PROPERTY, TIMEOUT_MS.toString())
-        connector = GoogleApiConnectorImpl(PROJECT, "http://127.0.0.1:${server.address.port}/")
+        executor = GoogleApiExecutor()
+        connector = GoogleApiConnectorImpl(executor, PROJECT, "http://127.0.0.1:${server.address.port}/")
         connector.setServerId(SERVER_ID)
         connector.setProfileId(PROFILE_ID)
         // Creates the SDK client, so that its startup cost doesn't count against the deadlines below.
@@ -58,6 +61,7 @@ class InstanceListingTimeoutTest {
     fun tearDown() {
         released.countDown()
         connector.close()
+        executor.destroy()
         server.stop(0)
         (server.executor as ExecutorService).shutdown()
         System.clearProperty(GoogleApiConnectorImpl.LIST_INSTANCES_TIMEOUT_PROPERTY)
@@ -79,7 +83,7 @@ class InstanceListingTimeoutTest {
 
     @Test(timeOut = 30_000)
     fun recoversAfterResponsesThatNeverEnd() {
-        // More timed-out calls than the SDK client has threads, all still reading their responses.
+        // The timed-out calls still read their responses, each in a thread of the shared pool.
         repeat(5) { expectFailure(Mode.ENDLESS) }
         mode = Mode.OK
         connector.fetchInstances<AbstractInstance>(mutableListOf<GoogleCloudImage>())
