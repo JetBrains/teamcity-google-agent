@@ -91,6 +91,26 @@ class GoogleApiExecutorTest {
     }
 
     @Test(timeOut = 30_000)
+    fun changingThePropertyResizesThePoolOfOpenClients() = withExecutor(poolSize = 2) { executor ->
+        connector(executor).use { connector ->
+            fun callsAtTheSameTime(): Int {
+                maxRunning.set(0)
+                runBlocking(Dispatchers.IO) { List(10) { async { connector.getZones() } }.awaitAll() }
+                return maxRunning.get()
+            }
+            assertEquals(callsAtTheSameTime(), 2)
+
+            System.setProperty(GoogleApiExecutor.POOL_SIZE_PROPERTY, "5")
+            assertEquals(callsAtTheSameTime(), 5)
+            assertEquals(executor.callsPool.largestPoolSize, 5)
+
+            System.setProperty(GoogleApiExecutor.POOL_SIZE_PROPERTY, "1")
+            assertEquals(callsAtTheSameTime(), 1)
+            assertEquals(executor.callsPool.maximumPoolSize, 1)
+        }
+    }
+
+    @Test(timeOut = 30_000)
     fun closingOneConnectorKeepsTheOthersWorking() = withExecutor(poolSize = 2) { executor ->
         connector(executor).use { other ->
             connector(executor).use { runBlocking { it.getZones() } }
@@ -101,7 +121,7 @@ class GoogleApiExecutorTest {
 
     @Test(timeOut = 30_000)
     fun idleThreadsStopWhileTheClientsAreOpen() = withExecutor(poolSize = 5) { executor ->
-        val pool = executor.calls as ThreadPoolExecutor
+        val pool = executor.callsPool
         pool.setKeepAliveTime(200, TimeUnit.MILLISECONDS)
         connector(executor).use { connector ->
             runBlocking(Dispatchers.IO) { List(5) { async { connector.getZones() } }.awaitAll() }
@@ -151,7 +171,7 @@ class GoogleApiExecutorTest {
         val beans = DefaultListableBeanFactory()
         XmlBeanDefinitionReader(beans).loadBeanDefinitions(ClassPathResource("META-INF/build-server-plugin-teamcity-cloud-google.xml"))
         val executor = beans.getBean(GoogleApiExecutor::class.java)
-        val pools = listOf(executor.calls, executor.background).map { it as ThreadPoolExecutor }
+        val pools = listOf(executor.callsPool, executor.background as ThreadPoolExecutor)
         try {
             connector(executor).use { runBlocking { it.getZones() } }
             // The repeated check of a client starts its thread only after 10 seconds.
@@ -174,7 +194,7 @@ class GoogleApiExecutorTest {
     private fun threadsOutsidePools(executor: GoogleApiExecutor, existingThreads: Set<Thread>): NewThreads {
         val names = (Thread.getAllStackTraces().keys - existingThreads).map { it.name }
                 .filter { it != "stub" && it !in JVM_WIDE_THREADS }
-        val pooled = listOf(executor.calls, executor.background).sumOf { (it as ThreadPoolExecutor).poolSize }
+        val pooled = executor.callsPool.poolSize + (executor.background as ThreadPoolExecutor).poolSize
         return NewThreads(names.size - pooled, names.sorted())
     }
 
