@@ -14,6 +14,7 @@ import org.testng.annotations.Test
 import java.net.InetSocketAddress
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -101,6 +102,16 @@ class GoogleApiExecutorTest {
 
             while (pool.poolSize > 0) Thread.sleep(20)
         }
+    }
+
+    @Test(timeOut = 30_000)
+    fun closingAConnectorRemovesItsBackgroundTasks() = withExecutor(poolSize = 1) { executor ->
+        val queue = (executor.background as ScheduledThreadPoolExecutor).queue
+        connector(executor).use { connector ->
+            runBlocking { connector.getZones() }
+            assertFalse(queue.isEmpty(), "the client has a repeated check")
+        }
+        assertEquals(queue.size, 0, "tasks left after closing the connector")
     }
 
     private fun withExecutor(poolSize: Int, test: (GoogleApiExecutor) -> Unit) {

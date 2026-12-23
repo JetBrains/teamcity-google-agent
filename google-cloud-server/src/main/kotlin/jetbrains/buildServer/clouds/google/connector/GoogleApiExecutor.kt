@@ -2,9 +2,9 @@ package jetbrains.buildServer.clouds.google.connector
 
 import jetbrains.buildServer.serverSide.TeamCityProperties
 import jetbrains.buildServer.util.NamedDaemonThreadFactory
+import jetbrains.buildServer.util.executors.ExecutorsFactory
 import org.springframework.beans.factory.DisposableBean
 import java.util.concurrent.Executor
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadPoolExecutor
@@ -22,9 +22,18 @@ class GoogleApiExecutor : DisposableBean {
 
     private val myPoolSize = TeamCityProperties.getInteger(POOL_SIZE_PROPERTY, DEFAULT_POOL_SIZE).coerceAtLeast(1)
 
-    private val myCalls = ThreadPoolExecutor(myPoolSize, myPoolSize, IDLE_THREAD_TIMEOUT_SECONDS, TimeUnit.SECONDS,
-            LinkedBlockingQueue(), NamedDaemonThreadFactory(CALLS_THREAD_NAME)).apply { allowCoreThreadTimeOut(true) }
+    // Not the factory's pool with a minimum and a maximum size: when calls come in at the same time,
+    // it can queue one behind a call that Google doesn't answer instead of starting another thread.
+    private val myCalls = ExecutorsFactory.newFixedDaemonExecutor(CALLS_THREAD_NAME, myPoolSize).also {
+        // The factory keeps idle threads.
+        if (it is ThreadPoolExecutor) {
+            it.setKeepAliveTime(IDLE_THREAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            it.allowCoreThreadTimeOut(true)
+        }
+    }
 
+    // Not the factory's scheduled pool: it wraps the tasks, so removeOnCancelPolicy has no effect there,
+    // and the cancelled task of a closed client stays in the queue until its next run.
     private val myBackground = ScheduledThreadPoolExecutor(BACKGROUND_POOL_SIZE, NamedDaemonThreadFactory(BACKGROUND_THREAD_NAME))
             .apply { removeOnCancelPolicy = true }
 
